@@ -30,7 +30,7 @@ from paper.higgs import (
     default_cache_dir,
     prepare_corpus,
 )
-from paper.models import KthEigval, make_seeded_model
+from paper.models import SPECTRAL_MODEL, KthEigvalMonotone, make_seeded_model
 from paper.training import BINARY_OBJECTIVE, training_checkpoints
 
 
@@ -52,7 +52,13 @@ _MLP_DEPTHS: dict[Variant, int] = {
 OPTIMIZER = "adam"
 
 RESULT_SCHEMA = ScalingSchema(
-    experiment_columns=("protocol", "optimizer", "train_pool_size"),
+    experiment_columns=(
+        "protocol",
+        "spectral_model",
+        "n_monotone",
+        "optimizer",
+        "train_pool_size",
+    ),
     model_columns=("model", "dim", "width", "num_parameters"),
     model_spec_columns=("model", "dim"),
     validation_metric="val_logloss",
@@ -224,10 +230,11 @@ def make_model(spec: HiggsModelSpec, input_dim: int = NUM_FEATURES) -> nn.Module
         )
     if spec.variant == "spectral":
         assert spec.capacity_dim is not None
-        return KthEigval(
+        return KthEigvalMonotone(
             input_dim,
             spec.capacity_dim,
             eig_idx=spec.capacity_dim // 2,
+            n_monotone=0,
         )
     depth = spec.depth
     assert depth is not None
@@ -272,6 +279,8 @@ def _metadata(
 ) -> dict[str, int | float | str]:
     return {
         "protocol": PROTOCOL,
+        "spectral_model": SPECTRAL_MODEL,
+        "n_monotone": 0,
         "optimizer": OPTIMIZER,
         "data_seed": config.data_seed,
         "model": config.model_spec.variant,
@@ -397,6 +406,10 @@ def validate_raw(
     )
     if experiment["protocol"] != PROTOCOL:
         raise ValueError(f"expected protocol={PROTOCOL!r}")
+    if experiment["spectral_model"] != SPECTRAL_MODEL:
+        raise ValueError(f"expected spectral_model={SPECTRAL_MODEL!r}")
+    if experiment["n_monotone"] != 0:
+        raise ValueError("expected n_monotone=0")
     if experiment["optimizer"] != OPTIMIZER:
         raise ValueError(f"expected optimizer={OPTIMIZER!r}")
 

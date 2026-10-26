@@ -13,6 +13,19 @@ train and improve with scale while retaining useful spectral structure, such as
 shape control and explicit feature-sensitivity bounds. They are not intended as
 state-of-the-art benchmark submissions.
 
+Dense spectral experiments use `KthEigvalMonotone`: the last `n_monotone`
+feature matrices are full SPD matrices parametrized by matrix squareplus,
+while A0 and the other coefficients are freely symmetric. Synthetic monotone
+fits use `n_monotone=1` (the second coordinate in the bivariate case);
+unconstrained synthetic fits and HIGGS use `0`. Criteo uses `SparseKthEigval`,
+an unconstrained spectral neuron with weighted sparse feature IDs and sparse
+gradients. Both classes share the same initialization rule for preserving the
+eigenvalue gap and preventing simultaneous diagonalization.
+
+New results record `spectral_model="matrix-squareplus"` and `n_monotone`.
+Rerun HIGGS scaling before its robustness analysis: old scaling results are
+incompatible with the new model's initialization and tuning.
+
 ## Setup
 
 The project requires Python 3.14 and uses [uv](https://docs.astral.sh/uv/) for a
@@ -99,8 +112,9 @@ uv run python -m paper.experiments.bivariate --profile full \
   --out local-runs/bivariate_full.csv.zst
 ```
 
-Pandas reads these Zstandard-compressed `.csv.zst` files directly. Explicit
-local output paths keep reruns separate from the frozen paper results.
+Pandas reads these Zstandard-compressed `.csv.zst` files directly. CLI and
+notebook defaults use `local-runs/`, keeping reruns separate from frozen paper
+results. If Make's `OUT_DIR` is overridden, set the notebook's result path too.
 
 ## Real-data experiments
 
@@ -191,7 +205,7 @@ uv run python -m paper.experiments.higgs_robustness \
 
 This measures the observed change in each test logit against its spectral-norm
 feature bound over the complete 500,000-row test split. The default result is a
-compressed `.csv.zst` histogram artifact under `notebooks/runs/`.
+compressed `.csv.zst` histogram artifact under `local-runs/`.
 
 ## Scaling protocol
 
@@ -221,9 +235,11 @@ recorded there. For byte-for-byte reproduction of a frozen artifact, check out
 its listed producing commit; later implementation improvements can change rerun
 values without changing the experiment protocol.
 
-The notebooks are deliberately analysis-only: they read the retained results,
-validate the expected experiment grid, summarize across seeds, and plot. To
-execute and save one from the repository root, run for example:
+The notebooks are deliberately analysis-only: they read new results from
+`local-runs/`, validate the expected model and experiment grid, summarize across
+seeds, and plot. Historical artifacts in `notebooks/runs/` retain the old model
+and schema; use their producing commits for analysis. After rerunning an
+experiment, execute and save its notebook from the repository root, for example:
 
 ```bash
 uv run jupyter execute --inplace notebooks/univariate_fitting.ipynb

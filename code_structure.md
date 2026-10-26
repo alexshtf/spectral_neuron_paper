@@ -55,24 +55,28 @@ noise.
 [`models.py`](src/paper/models.py) contains the spectral neurons and comparison
 models:
 
-- `TrilEmbed` maps compact lower-triangular coordinates to a symmetric matrix.
-- `KthEigval` implements a dense spectral neuron:
+- `TrilEmbed` maps compact lower-triangular coordinates to a symmetric matrix;
+  `pack` provides the inverse map. Both preserve Euclidean/Frobenius norms.
+- `KthEigvalMonotone` implements the dense spectral neuron:
 
   ```text
   features
-    -> affine triangular coordinates
+    -> affine triangular coordinates (with squareplus on monotone coefficients)
     -> symmetric matrix
     -> ordered eigenvalues
     -> selected eigenvalue
   ```
 
-- `KthEigvalLastMonotone` gives the last feature a positive-semidefinite matrix
-  coefficient, enforcing monotonicity in that feature.
-- `KthEigvalMonotone` uses matrix squareplus for full SPD coefficients on the
-  last `n_monotone` features; its other coefficients and A0 are freely
-  symmetric.
-- `SparseLinear`, `FactorizationMachine`, and `SparseMiddleEigval` implement the
-  Criteo comparison families with a shared sparse-input convention.
+  The last `n_monotone` features have full SPD coefficients; the preceding
+  coefficients and A0 are freely symmetric.
+- `SparseKthEigval` implements the unconstrained spectral neuron for weighted
+  sparse feature IDs. It sums embedding lookups in packed coordinates, with
+  sparse gradients. Criteo uses this class.
+- `_reset_spectral_pencil_` initializes both models using the same mathematical
+  bound. Dense models pass the number of features as `fan_in`; sparse models
+  pass the number of active fields.
+- `SparseLinear` and `FactorizationMachine` implement the Criteo comparison
+  families with the same sparse-input convention.
 - `ModelSpec` and `make_model` form the small factory used by synthetic
   experiments.
 - `make_seeded_model` scopes model initialization with
@@ -93,8 +97,12 @@ symmetrizes the upstream gradient and supports first-order differentiation on
 the symmetric-matrix domain, including repeated eigenvalues. Higher-order
 derivatives are unsupported.
 
-Instantiate the new model directly; the existing `ModelSpec`
-and experiment identifiers keep their previous behavior:
+The synthetic factory uses `n_monotone=1` for monotone fits and `0` for
+unconstrained fits. The bivariate monotone targets constrain only the second
+coordinate. HIGGS uses `n_monotone=0`; Criteo's sparse model is unconstrained.
+Both therefore record `n_monotone=0` in results. The old spectral model
+classes and diagonal-only monotone coefficient are removed. To use a larger
+monotone tail directly:
 
 ```python
 from paper.models import KthEigvalMonotone
@@ -104,28 +112,43 @@ model = KthEigvalMonotone(
 )
 ```
 
-The last `n_monotone` input columns are monotone; the preceding columns are
+The last `n_monotone` columns are monotone; preceding columns are
 unconstrained. Counts from zero through `num_features` are supported. The
 fixed `alpha` defaults to `num_features**-0.5`; it is a serialized buffer that
-follows dtype/device conversion. `coefficient_matrices()` returns A0 and the
-represented feature matrices. Each forward constructs these coefficients once,
-with one batched squareplus call for the monotone tail, then evaluates all
-input pencils without caching a training graph.
+follows dtype/device conversion. `coefficient_matrices(dtype=...)` returns A0
+and the represented feature matrices, optionally promoting coordinates before
+embedding them. This is also the interface used by HIGGS robustness. Each
+forward transforms the monotone coefficients once and sums in packed symmetric
+coordinates before constructing the input pencils.
 
-Initialization is designed jointly for the entire pencil. A randomly rotated
-A0 has selected eigenvalue zero, with lower eigenvalues at -1 and higher ones
-at +1. Feature matrices start as `Ai = ci I + Ei`, with fan-in-scaled centers;
-monotone centers lie between `1/(2 sqrt(n))` and `1/sqrt(n)`. Dense, traceless
-perturbations are sampled in A0's eigenbasis with a nonzero coupling to its
-selected eigenvector. A shared normalization enforces both
-`R * sum_i ||Ei||_2 <= 1/4` and `max_i ||Ei||_2 <= 1/(4 sqrt(n))`, including
-the unconstrained features. Consequently, on `|xi| <= R = init_radius`, the
-selected gap is initially at least 1/2 and the monotone coefficients remain
-positive definite. For dimension greater than one, every feature coefficient
-fails to commute with A0; dimension one is necessarily affine. These are
-initialization guarantees, not restrictions on subsequent training. Only after
-constructing these matrices are the monotone coefficients mapped to squareplus
-coordinates using `S = (A - alpha**2 A^{-1}) / 2`.
+Initialization is designed jointly for the entire pencil. A0 starts diagonal,
+with selected eigenvalue zero, lower eigenvalues at -1 and higher ones at +1.
+Its parameters still span every symmetric matrix. Feature matrices start as
+`Ai = ci I + Ei`, with `b = fan_in**-0.5` and centers in `[-b, b]`, or
+`[b/2, b]` for monotone features. Dense, traceless perturbations are sampled
+directly in packed coordinates. A nonzero coupling to A0's selected eigenvector
+ensures that every feature matrix fails to commute with A0 when dimension
+exceeds one.
+
+Each perturbation is normalized to Frobenius norm
+`min(b/4, 1/(4 R fan_in))`, where `R = init_radius`. This uses the isometry of
+`TrilEmbed` and requires neither dense batches of matrices nor eigensolves.
+For any `fan_in` terms with weights bounded by R, the perturbation of the pencil
+has operator norm at most 1/4. Weyl's inequality then leaves the selected gap
+at least 1/2. The positive centers dominate their perturbations, so monotone
+coefficients are SPD before conversion to squareplus coordinates via
+`S = (A - alpha**2 A^{-1}) / 2`. Dimension one is necessarily affine.
+
+For sparse inputs, `num_features` is the vocabulary size and `num_fields` is
+the number of active IDs per example. The same bound applies even when IDs
+repeat. Initialization fills the packed parameter table in place, and training
+looks up only active rows. The sparse class needs no dense input vectors,
+monotone-coordinate transformation, or dataset-specific initialization policy.
+
+New result files record `spectral_model="matrix-squareplus"` and `n_monotone`.
+Validation requires this identity, including when HIGGS robustness selects
+learning rates from scaling results. The CLI and notebook default paths now
+use `local-runs/`, matching Make's default output directory.
 
 ## 2. FitStream-native training
 
@@ -307,9 +330,10 @@ The implementation is split by scientific domain:
   galleries.
 
 The notebooks in [`notebooks/`](notebooks/) are deliberately thin. They load a
-retained raw artifact, validate its expected grid, select and summarize it, and
-call the plotting API. Frozen result provenance is recorded in the
-[`notebooks/runs` manifest](notebooks/runs/README.md).
+raw artifact from `local-runs/`, validate its expected grid, select and summarize
+it, and call the plotting API. The historical artifacts remain in
+[`notebooks/runs`](notebooks/runs/README.md); use their recorded producing
+commits to reproduce the old models and result schemas.
 
 ## 5. Tests as executable documentation
 
@@ -317,6 +341,9 @@ The most useful files to read beside the implementation are:
 
 - [`test_models.py`](tests/test_models.py): model mathematics, initialization,
   and shape contracts;
+- [`test_monotone_model.py`](tests/test_monotone_model.py) and
+  [`test_sparse_model.py`](tests/test_sparse_model.py): gap and noncommutation
+  guarantees, monotonicity, and equivalence of sparse and dense evaluations;
 - [`test_tasks.py`](tests/test_tasks.py): task and data-boundary contracts;
 - [`test_training.py`](tests/test_training.py): FitStream events and checkpoint
   behavior;
@@ -334,7 +361,7 @@ For a first pass through the code:
 
 1. Read [`tasks.py`](src/paper/tasks.py) to learn the batch contract.
 2. Read [`models.py`](src/paper/models.py), especially `TrilEmbed` and
-   `KthEigval`.
+   `KthEigvalMonotone`.
 3. Follow `train_events` through `fit_and_evaluate` in
    [`training.py`](src/paper/training.py), with
    [`test_training.py`](tests/test_training.py) open beside it.

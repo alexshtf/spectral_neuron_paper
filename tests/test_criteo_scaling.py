@@ -2,6 +2,7 @@ from io import StringIO
 
 import pandas as pd
 import pytest
+import torch
 
 from paper.experiments.criteo_scaling import (
     CriteoModelSpec,
@@ -9,10 +10,23 @@ from paper.experiments.criteo_scaling import (
     SeedGrid,
     build_arg_parser,
     default_raw_path,
+    make_model,
     run_profile,
     validate_raw,
 )
 from criteo_test_data import write_tiny_criteo
+from paper.criteo import NUM_FIELDS
+from paper.models import SPECTRAL_MODEL, SparseKthEigval
+
+
+@pytest.mark.parametrize("variant", ["spectral-bucketed", "spectral-continuous"])
+def test_spectral_variants_use_the_new_model_with_sparse_gradients(variant):
+    model = make_model(CriteoModelSpec(variant, 3), num_features=80)
+    assert isinstance(model, SparseKthEigval)
+    ids = torch.arange(NUM_FIELDS).expand(2, -1)
+    values = torch.linspace(-1, 1, NUM_FIELDS).expand(2, -1)
+    model(ids, values).sum().backward()
+    assert model.feature_tril.weight.grad.is_sparse
 
 
 def _tiny_profile() -> Profile:
@@ -127,6 +141,8 @@ def test_tiny_profile_runs_end_to_end(tmp_path):
     }
     assert set(raw["protocol"]) == {"repeated_shuffle"}
     assert set(raw["optimizer"]) == {"adam+sparseadam"}
+    assert set(raw["spectral_model"]) == {SPECTRAL_MODEL}
+    assert set(raw["n_monotone"]) == {0}
     assert set(raw["phase"]) == {"tuning", "evaluation"}
     assert set(raw["preprocessor_sample_size"]) == {8}
     assert set(raw["train_pool_size"]) == {80}
@@ -168,6 +184,8 @@ def test_validate_raw_accepts_complete_and_variant_sharded_results(complete_raw)
     [
         ("protocol", "other", "protocol"),
         ("optimizer", "sgd", "optimizer"),
+        ("spectral_model", "legacy", "spectral_model"),
+        ("n_monotone", 1, "n_monotone"),
         ("preprocessor_sample_size", 7, "sample size"),
         ("preprocessor_seed", 1, "seed"),
     ],

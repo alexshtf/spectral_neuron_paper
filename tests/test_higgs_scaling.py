@@ -21,7 +21,7 @@ from paper.experiments.higgs_scaling import (
     validate_raw,
 )
 from paper.higgs import NUM_FEATURES, HiggsLayout
-from paper.models import KthEigval
+from paper.models import SPECTRAL_MODEL, KthEigvalMonotone
 
 
 def _write_tiny_higgs(path: Path, rows: int) -> None:
@@ -122,14 +122,18 @@ def test_higgs_widths_are_computed_from_parameter_budget(dim, expected):
 def test_parameter_formulas_match_constructed_models():
     for input_dim in (1, 7, NUM_FEATURES):
         for dim in (2, 3, 5):
-            spectral = KthEigval(input_dim, dim, eig_idx=dim // 2)
+            spectral = make_model(HiggsModelSpec("spectral", dim), input_dim)
+            assert isinstance(spectral, KthEigvalMonotone)
+            assert spectral.n_monotone == 0
             assert trainable_parameter_count(
                 spectral
             ) == spectral_parameter_count(input_dim, dim)
         for depth in (1, 2, 3):
             for width in (1, 4, 11):
                 mlp = _make_mlp(input_dim, width, depth)
-                assert trainable_parameter_count(mlp) == mlp_parameter_count(
+                assert isinstance(spectral, KthEigvalMonotone)
+            assert spectral.n_monotone == 0
+            assert trainable_parameter_count(mlp) == mlp_parameter_count(
                     input_dim, width, depth
                 )
 
@@ -161,7 +165,11 @@ def test_make_model_uses_the_dynamically_matched_width():
 
 @pytest.mark.parametrize(
     "spec",
-    [HiggsModelSpec("linear"), HiggsModelSpec("mlp-2", 3)],
+    [
+        HiggsModelSpec("linear"),
+        HiggsModelSpec("mlp-2", 3),
+        HiggsModelSpec("spectral", 3),
+    ],
 )
 def test_dense_higgs_models_preserve_batch_dimensions(spec):
     model = make_model(spec)
@@ -176,6 +184,8 @@ def test_tiny_profile_runs_all_model_families(complete_raw):
     assert set(raw["model"]) == set(VARIANTS)
     assert set(raw["protocol"]) == {"repeated_shuffle"}
     assert set(raw["optimizer"]) == {"adam"}
+    assert set(raw["spectral_model"]) == {SPECTRAL_MODEL}
+    assert set(raw["n_monotone"]) == {0}
     assert set(raw["train_pool_size"]) == {16}
 
 
@@ -198,7 +208,12 @@ def test_validate_raw_accepts_complete_and_variant_sharded_results(complete_raw)
 
 @pytest.mark.parametrize(
     ("column", "value"),
-    [("protocol", "other"), ("optimizer", "sgd")],
+    [
+        ("protocol", "other"),
+        ("optimizer", "sgd"),
+        ("spectral_model", "legacy"),
+        ("n_monotone", 1),
+    ],
 )
 def test_validate_raw_checks_experiment_metadata(complete_raw, column, value):
     with pytest.raises(ValueError, match=column):

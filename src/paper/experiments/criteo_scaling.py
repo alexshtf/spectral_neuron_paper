@@ -31,9 +31,10 @@ from paper.experiments.scaling import (
     tuning_configs,
 )
 from paper.models import (
+    SPECTRAL_MODEL,
     FactorizationMachine,
+    SparseKthEigval,
     SparseLinear,
-    SparseMiddleEigval,
     make_seeded_model,
     matched_fm_rank,
 )
@@ -62,6 +63,8 @@ OPTIMIZER = "adam+sparseadam"
 RESULT_SCHEMA = ScalingSchema(
     experiment_columns=(
         "protocol",
+        "spectral_model",
+        "n_monotone",
         "optimizer",
         "preprocessor_sample_size",
         "preprocessor_seed",
@@ -182,10 +185,10 @@ def make_model(spec: CriteoModelSpec, num_features: int) -> nn.Module:
             )
         case "spectral-bucketed" | "spectral-continuous":
             assert spec.capacity_dim is not None
-            return SparseMiddleEigval(
+            return SparseKthEigval(
                 num_features,
-                NUM_FIELDS,
-                spec.capacity_dim,
+                num_fields=NUM_FIELDS,
+                dim=spec.capacity_dim,
             )
         case _:
             raise ValueError(spec.variant)
@@ -214,6 +217,8 @@ def _metadata(
 ) -> dict[str, int | float | str]:
     return {
         "protocol": PROTOCOL,
+        "spectral_model": SPECTRAL_MODEL,
+        "n_monotone": 0,
         "optimizer": OPTIMIZER,
         "preprocessor_sample_size": settings.preprocessor_sample_size,
         "preprocessor_seed": settings.preprocessor_seed,
@@ -356,6 +361,10 @@ def validate_raw(
     )
     if experiment["protocol"] != PROTOCOL:
         raise ValueError(f"expected protocol={PROTOCOL!r}")
+    if experiment["spectral_model"] != SPECTRAL_MODEL:
+        raise ValueError(f"expected spectral_model={SPECTRAL_MODEL!r}")
+    if experiment["n_monotone"] != 0:
+        raise ValueError("expected n_monotone=0")
     if experiment["optimizer"] != OPTIMIZER:
         raise ValueError(f"expected optimizer={OPTIMIZER!r}")
     train_pool_size = int(experiment["train_pool_size"])

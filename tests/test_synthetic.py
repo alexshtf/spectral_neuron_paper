@@ -14,6 +14,7 @@ from paper.experiments.synthetic import (
     validate_raw,
 )
 from paper.experiments.univariate import run_profile as run_univariate
+from paper.models import SPECTRAL_MODEL, KthEigvalMonotone
 
 
 _EXPECTED_FIT_PAIRS = {
@@ -63,11 +64,13 @@ def _row(
     init_seed: int = 0,
 ):
     return {
+        "spectral_model": SPECTRAL_MODEL,
         "target_kind": "monotone",
         "complexity": 5,
         "target_seed": target_seed,
         "noise_std": 0.0,
         "model": "unconstrained",
+        "n_monotone": 0,
         "dim": 5,
         "lr": lr,
         "init_seed": init_seed,
@@ -80,12 +83,26 @@ def _row(
 
 
 @pytest.mark.parametrize("runner", [run_univariate, run_bivariate])
-def test_tiny_profile_produces_valid_raw_logs_and_summary(runner):
+def test_tiny_profile_produces_valid_raw_logs_and_summary(runner, monkeypatch):
+    from paper.experiments import synthetic
+
+    constructed = []
+    make_model = synthetic.make_model
+
+    def record(*args, **kwargs):
+        model = make_model(*args, **kwargs)
+        assert isinstance(model, KthEigvalMonotone)
+        constructed.append(model.n_monotone)
+        return model
+
+    monkeypatch.setattr(synthetic, "make_model", record)
     raw = _run_tiny_profile(runner=runner)
 
     validate_raw(raw, _tiny_profile())
 
     assert not summarize_results(raw).empty
+    assert sorted(constructed) == [0, 0, 1]
+    assert raw["n_monotone"].eq(raw["model"].eq("monotone").astype(int)).all()
 
 
 def test_validation_rejects_an_incomplete_profile():
@@ -192,7 +209,7 @@ def test_summary_orders_each_curve_by_training_budget():
                 val_rmse=1 / step,
                 test_rmse=1 / step,
             )
-            | {"model": model}
+            | {"model": model, "n_monotone": int(model == "monotone")}
             for model in ("unconstrained", "monotone")
             for step in (1, 2)
         ]

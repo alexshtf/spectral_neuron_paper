@@ -7,7 +7,7 @@ import pandas as pd
 
 type WriteMode = Literal["overwrite", "append"]
 
-DEFAULT_RUNS_DIR = Path("notebooks") / "runs"
+DEFAULT_RUNS_DIR = Path("local-runs")
 WRITE_MODES: tuple[WriteMode, ...] = ("overwrite", "append")
 
 

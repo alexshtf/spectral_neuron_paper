@@ -15,7 +15,13 @@ from paper.experiments.results import (
     write_csv,
 )
 from paper.experiments.runner import run_many
-from paper.models import ModelKind, ModelSpec, make_model, make_seeded_model
+from paper.models import (
+    SPECTRAL_MODEL,
+    ModelKind,
+    ModelSpec,
+    make_model,
+    make_seeded_model,
+)
 from paper.targets import ArrayTarget, TargetKind, TargetSpec
 from paper.tasks import SyntheticTask
 from paper.training import REGRESSION_OBJECTIVE, fit_and_evaluate
@@ -31,11 +37,13 @@ type ProfileRunner = Callable[..., pd.DataFrame]
 
 
 RUN_ID_COLUMNS = [
+    "spectral_model",
     "target_kind",
     "complexity",
     "target_seed",
     "noise_std",
     "model",
+    "n_monotone",
     "dim",
     "lr",
     "init_seed",
@@ -44,10 +52,12 @@ RUN_ID_COLUMNS = [
 METRIC_COLUMNS = ["val_rmse", "test_rmse"]
 RAW_COLUMNS = [*RUN_ID_COLUMNS, "step", "train_size", *METRIC_COLUMNS]
 CURVE_COLUMNS = [
+    "spectral_model",
     "target_kind",
     "complexity",
     "noise_std",
     "model",
+    "n_monotone",
     "dim",
     "batch_size",
     "train_size",
@@ -174,11 +184,13 @@ def _with_metadata(
     df: pd.DataFrame, *, config: RunConfig, batch_size: int
 ) -> pd.DataFrame:
     metadata = {
+        "spectral_model": SPECTRAL_MODEL,
         "target_kind": config.target_spec.kind,
         "complexity": config.target_spec.complexity,
         "target_seed": config.target_spec.seed,
         "noise_std": config.noise_std,
         "model": config.model_spec.kind,
+        "n_monotone": config.model_spec.n_monotone,
         "dim": config.model_spec.dim,
         "lr": config.lr,
         "init_seed": config.init_seed,
@@ -209,7 +221,14 @@ def run_config(
         noise_std=config.noise_std,
     )
     model = make_seeded_model(
-        partial(make_model, config.model_spec, task.input_dim),
+        partial(
+            make_model,
+            config.model_spec,
+            task.input_dim,
+            init_radius=max(
+                abs(config.target_spec.lower), abs(config.target_spec.upper)
+            ),
+        ),
         seed=config.init_seed,
     )
     if any(train_size % settings.batch_size for train_size in settings.train_sizes):
@@ -342,11 +361,13 @@ def validate_raw(raw: pd.DataFrame, profile: Profile) -> None:
     base_columns = [column for column in RUN_ID_COLUMNS if column != "lr"]
     expected_configs = {
         (
+            SPECTRAL_MODEL,
             config.target_spec.kind,
             config.target_spec.complexity,
             config.target_spec.seed,
             config.noise_std,
             config.model_spec.kind,
+            config.model_spec.n_monotone,
             config.model_spec.dim,
             config.init_seed,
             profile.batch_size,

@@ -37,7 +37,7 @@ from paper.higgs import (
     default_cache_dir,
     prepare_corpus,
 )
-from paper.models import KthEigval
+from paper.models import SPECTRAL_MODEL, KthEigvalMonotone
 from paper.tasks import Batch
 from paper.training import (
     BINARY_OBJECTIVE,
@@ -53,6 +53,8 @@ PERTURBATION_SEED = 0
 
 _BASE_RESULT_COLUMNS = [
     "protocol",
+    "spectral_model",
+    "n_monotone",
     "optimizer",
     "train_pool_size",
     "train_size",
@@ -139,13 +141,12 @@ def selected_runs(
 
 
 def feature_matrices(
-    model: KthEigval,
+    model: KthEigvalMonotone,
     *,
     dtype: torch.dtype | None = None,
 ) -> torch.Tensor:
     """Return A_1, ..., A_n for a dense spectral neuron."""
-    weight = model.lin.weight if dtype is None else model.lin.weight.to(dtype)
-    return model.tril_emb(weight.mT)
+    return model.coefficient_matrices(dtype=dtype)[1]
 
 
 @dataclass(frozen=True)
@@ -245,7 +246,7 @@ def _joint_histogram(
 
 
 def deviation_histograms(
-    model: KthEigval,
+    model: KthEigvalMonotone,
     batches: Iterable[Batch],
     *,
     noise_level: float = NOISE_LEVEL,
@@ -259,11 +260,10 @@ def deviation_histograms(
     ratio_bins = _num_bins(ratio_bins)
     was_training = model.training
 
-    weight = model.lin.weight.detach().to(torch.float64)
-    bias = model.lin.bias.detach().to(torch.float64)
-    matrices = feature_matrices(model, dtype=torch.float64).detach()
+    with torch.no_grad():
+        base, matrices = model.coefficient_matrices(dtype=torch.float64)
     matrix_norms = torch.linalg.matrix_norm(matrices, ord=2)
-    device = weight.device
+    device = base.device
     total_counts = torch.zeros(
         NUM_FEATURES,
         magnitude_bins,
@@ -297,8 +297,9 @@ def deviation_histograms(
             for model_inputs, _ in batches:
                 (features,) = model_inputs
                 features = features.to(device=device, dtype=torch.float64)
-                coordinates = features.matmul(weight.mT) + bias
-                base_matrices = model.tril_emb(coordinates)
+                base_matrices = base + torch.einsum(
+                    "...i,ijk->...jk", features, matrices
+                )
                 base_logits = torch.linalg.eigvalsh(base_matrices)[..., model.eig_idx]
                 perturbations = torch.from_numpy(
                     rng.uniform(-noise_level, noise_level, size=features.shape)
@@ -375,7 +376,7 @@ def run_selected(
 ) -> pd.DataFrame:
     config = selected.config
     task, model = make_task_model(config, settings)
-    if not isinstance(model, KthEigval):
+    if not isinstance(model, KthEigvalMonotone):
         raise TypeError("HIGGS robustness requires a spectral model")
     (train_size,) = selected.test_checkpoints
     fts.collect(
@@ -398,6 +399,8 @@ def run_selected(
         perturbation_seed=perturbation_seed,
     ).assign(
         protocol=PROTOCOL,
+        spectral_model=SPECTRAL_MODEL,
+        n_monotone=model.n_monotone,
         optimizer=OPTIMIZER,
         train_pool_size=settings.corpus.train_stop,
         train_size=train_size,
@@ -500,6 +503,10 @@ def _validate_run_metadata(
 ) -> None:
     if set(results["protocol"]) != {PROTOCOL}:
         raise ValueError(f"expected protocol={PROTOCOL!r}")
+    if set(results["spectral_model"]) != {SPECTRAL_MODEL}:
+        raise ValueError(f"expected spectral_model={SPECTRAL_MODEL!r}")
+    if set(results["n_monotone"]) != {0}:
+        raise ValueError("expected n_monotone=0")
     if set(results["optimizer"]) != {OPTIMIZER}:
         raise ValueError(f"expected optimizer={OPTIMIZER!r}")
     if set(results["model"]) != {"spectral"}:

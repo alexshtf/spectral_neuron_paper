@@ -27,7 +27,7 @@ from paper.experiments.higgs_scaling import (
     spectral_parameter_count,
 )
 from paper.higgs import FEATURE_NAMES, NUM_FEATURES, HiggsLayout, default_cache_dir
-from paper.models import KthEigval
+from paper.models import SPECTRAL_MODEL, KthEigvalMonotone
 
 
 TINY_LAYOUT = HiggsLayout(rows=16, train_stop=8, val_stop=12)
@@ -63,6 +63,8 @@ def _scaling_results(profile: Profile) -> pd.DataFrame:
         rows.append(
             {
                 "protocol": "repeated_shuffle",
+                "spectral_model": SPECTRAL_MODEL,
+                "n_monotone": 0,
                 "optimizer": "adam",
                 "train_pool_size": TINY_LAYOUT.train_stop,
                 "phase": "tuning",
@@ -88,6 +90,8 @@ def _scaling_results(profile: Profile) -> pd.DataFrame:
         rows.append(
             {
                 "protocol": "repeated_shuffle",
+                "spectral_model": SPECTRAL_MODEL,
+                "n_monotone": 0,
                 "optimizer": "adam",
                 "train_pool_size": TINY_LAYOUT.train_stop,
                 "phase": "evaluation",
@@ -133,11 +137,18 @@ def test_selected_runs_use_final_validation_lrs_and_evaluation_seed_grid():
     assert all(config.model_spec.variant == "spectral" for config in configs)
 
 
+def test_selected_runs_reject_legacy_model_results():
+    profile = _profile()
+    legacy = _scaling_results(profile).drop(columns=["spectral_model", "n_monotone"])
+    with pytest.raises(ValueError, match="schema"):
+        selected_runs(legacy, profile)
+
+
 def test_feature_matrices_use_the_model_tril_embedding():
-    model = KthEigval(NUM_FEATURES, dim=2)
+    model = KthEigvalMonotone(NUM_FEATURES, n_monotone=0, dim=2)
     with torch.no_grad():
-        model.lin.weight.zero_()
-        model.lin.weight[:, 0] = torch.tensor([1.0, 2 * sqrt(2), 3.0])
+        model.feature_tril.zero_()
+        model.feature_tril[0] = torch.tensor([1.0, 2 * sqrt(2), 3.0])
 
     matrices = feature_matrices(model)
 
@@ -150,13 +161,13 @@ def test_feature_matrices_use_the_model_tril_embedding():
 def test_feature_matrices_promote_before_embedding():
     with torch.random.fork_rng():
         torch.manual_seed(2)
-        model = KthEigval(NUM_FEATURES, dim=4)
+        model = KthEigvalMonotone(NUM_FEATURES, n_monotone=0, dim=4)
         with torch.no_grad():
-            model.lin.weight.normal_()
+            model.feature_tril.normal_()
 
     matrices = feature_matrices(model, dtype=torch.float64)
-    expected = model.tril_emb(model.lin.weight.to(torch.float64).mT)
-    embedded_then_promoted = model.tril_emb(model.lin.weight.mT).to(torch.float64)
+    expected = model.tril_emb(model.feature_tril.to(torch.float64))
+    embedded_then_promoted = model.tril_emb(model.feature_tril).to(torch.float64)
 
     torch.testing.assert_close(matrices, expected, rtol=0, atol=0)
     assert not torch.equal(matrices, embedded_then_promoted)
@@ -189,11 +200,11 @@ def test_joint_histogram_uses_disjoint_magnitude_bins_and_preserves_diagnostics(
 
 
 def test_dim_one_reference_has_one_unit_ratio_per_row_and_restores_model():
-    model = KthEigval(NUM_FEATURES, dim=1, eig_idx=0)
+    model = KthEigvalMonotone(NUM_FEATURES, n_monotone=0, dim=1, eig_idx=0)
     with torch.no_grad():
-        model.lin.weight.zero_()
-        model.lin.weight[0, 0] = 1
-        model.lin.bias.zero_()
+        model.feature_tril.zero_()
+        model.feature_tril[0, 0] = 1
+        model.base_tril.zero_()
     model.train()
     features = torch.zeros(3, NUM_FEATURES)
     labels = torch.zeros(3)
@@ -216,15 +227,15 @@ def test_dim_one_reference_has_one_unit_ratio_per_row_and_restores_model():
     assert zero["max_ratio"].isna().all()
     assert results.groupby("feature_index")["total_count"].sum().eq(3).all()
     assert model.training
-    assert model.lin.weight.dtype == torch.float32
+    assert model.feature_tril.dtype == torch.float32
 
 
 def test_uniform_perturbations_use_both_signs():
-    model = KthEigval(NUM_FEATURES, dim=2, eig_idx=1)
+    model = KthEigvalMonotone(NUM_FEATURES, n_monotone=0, dim=2, eig_idx=1)
     with torch.no_grad():
-        model.lin.weight.zero_()
-        model.lin.weight[0, 0] = 1
-        model.lin.bias.zero_()
+        model.feature_tril.zero_()
+        model.feature_tril[0, 0] = 1
+        model.base_tril.zero_()
     features = torch.zeros(12, NUM_FEATURES)
     labels = torch.zeros(12)
     seed = 5
@@ -249,7 +260,7 @@ def test_uniform_perturbations_use_both_signs():
 def test_histograms_do_not_depend_on_test_batch_partition():
     with torch.random.fork_rng():
         torch.manual_seed(8)
-        model = KthEigval(NUM_FEATURES, dim=3, eig_idx=1)
+        model = KthEigvalMonotone(NUM_FEATURES, n_monotone=0, dim=3, eig_idx=1)
         features = torch.randn(7, NUM_FEATURES)
     labels = torch.zeros(7)
 
@@ -277,16 +288,17 @@ def test_histograms_do_not_depend_on_test_batch_partition():
 def test_matrix_perturbations_match_model_and_satisfy_weyl_bound():
     with torch.random.fork_rng():
         torch.manual_seed(13)
-        model = KthEigval(NUM_FEATURES, dim=4, eig_idx=2).double()
+        model = KthEigvalMonotone(NUM_FEATURES, n_monotone=0, dim=4, eig_idx=2).double()
         with torch.no_grad():
-            model.lin.weight.normal_()
-            model.lin.bias.normal_()
+            model.feature_tril.normal_()
+            model.base_tril.normal_()
         features = torch.randn(9, NUM_FEATURES, dtype=torch.float64)
         perturbation = torch.empty(9, dtype=torch.float64).uniform_(-0.5, 0.5)
 
     feature_index = 7
     matrices = feature_matrices(model)
-    base_matrices = model.tril_emb(model.lin(features))
+    base, matrices = model.coefficient_matrices()
+    base_matrices = base + torch.einsum("...i,ijk->...jk", features, matrices)
     perturbed_matrices = (
         base_matrices + perturbation[:, None, None] * matrices[feature_index]
     )
