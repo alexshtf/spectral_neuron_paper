@@ -45,6 +45,35 @@ see [Code structure](code_structure.md).
 - `plots/` and `visuals/` contain manuscript-ready figure exports.
 - `tests/` protects the model mathematics and experiment-selection contracts.
 
+## Running experiments with Make
+
+The Makefile provides `univariate`, `bivariate`, `higgs-scaling`,
+`criteo-scaling`, and `higgs-robustness` targets. Edit the defaults at the top
+of the Makefile, or override them through the environment or command line:
+
+```bash
+make univariate WORKERS=8
+WORKERS=8 PROFILE=sanity OUT_DIR=local-runs/check make bivariate
+
+make higgs-scaling HIGGS=/path/to/higgs.csv.zstd WORKERS=8
+make criteo-scaling CRITEO=/path/to/train.txt.zstd WORKERS=8
+make higgs-robustness HIGGS=/path/to/higgs.csv.zstd WORKERS=8
+```
+
+`WORKERS` defaults to `1`, `OUT_DIR` to `local-runs`, and `PROFILE` to
+`full`. Each target creates the output directory and writes an
+experiment-specific filename that includes the profile. Run `higgs-scaling`
+before `higgs-robustness`, using the same `PROFILE` and `OUT_DIR`, so the
+robustness experiment can read its scaling results.
+
+Make exports `OMP_NUM_THREADS=1` and `MKL_NUM_THREADS=1` before Python starts
+to avoid nested numerical parallelism across workers. These defaults can also
+be edited or overridden. The real-data runners additionally set PyTorch to
+one thread per worker whenever `WORKERS` is greater than one. Make runs targets
+sequentially even with `-j`, so `WORKERS` controls experiment concurrency.
+The thread variables are described in the
+[PyTorch documentation](https://docs.pytorch.org/docs/stable/threading_environment_variables.html).
+
 ## Synthetic experiments
 
 The univariate and bivariate experiments compare unconstrained and

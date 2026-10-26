@@ -1,3 +1,20 @@
+WORKERS ?= 1
+OUT_DIR ?= local-runs
+PROFILE ?= full
+
+# One numerical thread per process; WORKERS controls experiment parallelism.
+export OMP_NUM_THREADS ?= 1
+export MKL_NUM_THREADS ?= 1
+
+# Set these to the headerless source files for the real-data experiments.
+HIGGS ?=
+CRITEO ?=
+
+.PHONY: setup notebook test univariate bivariate higgs-scaling criteo-scaling higgs-robustness
+
+# Avoid multiplying worker pools when several targets are requested with -j.
+.NOTPARALLEL:
+
 setup:
 	uv sync --locked
 
@@ -6,3 +23,32 @@ notebook:
 
 test:
 	uv run pytest
+
+univariate bivariate:
+	mkdir -p "$(OUT_DIR)"
+	uv run python -m paper.experiments.$@ \
+		--profile "$(PROFILE)" --workers "$(WORKERS)" \
+		--out "$(OUT_DIR)/$@_$(PROFILE).csv.zst"
+
+higgs-scaling:
+	@test -n "$(HIGGS)" || { echo "Set HIGGS to the HIGGS CSV path." >&2; exit 1; }
+	mkdir -p "$(OUT_DIR)"
+	uv run python -m paper.experiments.higgs_scaling \
+		--data "$(HIGGS)" --profile "$(PROFILE)" --workers "$(WORKERS)" \
+		--out "$(OUT_DIR)/higgs_scaling_$(PROFILE)_repeated_shuffle.csv"
+
+criteo-scaling:
+	@test -n "$(CRITEO)" || { echo "Set CRITEO to the Criteo TSV path." >&2; exit 1; }
+	mkdir -p "$(OUT_DIR)"
+	uv run python -m paper.experiments.criteo_scaling \
+		--data "$(CRITEO)" --profile "$(PROFILE)" --workers "$(WORKERS)" \
+		--out "$(OUT_DIR)/criteo_scaling_$(PROFILE)_repeated_shuffle.csv"
+
+higgs-robustness:
+	@test -n "$(HIGGS)" || { echo "Set HIGGS to the HIGGS CSV path." >&2; exit 1; }
+	mkdir -p "$(OUT_DIR)"
+	uv run python -m paper.experiments.higgs_robustness \
+		--data "$(HIGGS)" --profile "$(PROFILE)" --workers "$(WORKERS)" \
+		--scaling-results "$(OUT_DIR)/higgs_scaling_$(PROFILE)_repeated_shuffle.csv" \
+		--noise-level 0.5 \
+		--out "$(OUT_DIR)/higgs_robustness_$(PROFILE)_noise_0p5_repeated_shuffle.csv.zst"
