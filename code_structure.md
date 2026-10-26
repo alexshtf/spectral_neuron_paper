@@ -68,6 +68,9 @@ models:
 
 - `KthEigvalLastMonotone` gives the last feature a positive-semidefinite matrix
   coefficient, enforcing monotonicity in that feature.
+- `KthEigvalMonotone` uses matrix squareplus for full SPD coefficients on the
+  last `n_monotone` features; its other coefficients and A0 are freely
+  symmetric.
 - `SparseLinear`, `FactorizationMachine`, and `SparseMiddleEigval` implement the
   Criteo comparison families with a shared sparse-input convention.
 - `ModelSpec` and `make_model` form the small factory used by synthetic
@@ -79,6 +82,50 @@ models:
 generators: general, monotone, and convex targets in one or two dimensions.
 `TargetSpec` is their reproducible identity, while `make_target` and
 `make_bivariate_target` perform seeded dispatch.
+
+[`matrix_functions.py`](src/paper/matrix_functions.py) provides the standalone
+`matrix_squareplus(S, alpha)` primitive, computing
+`S + sqrt(S @ S + alpha**2 I)` with a principal matrix square root. It requires
+symmetric float32/float64 inputs, such as the output of `TrilEmbed`, and accepts
+arbitrary leading batch dimensions and a fixed positive scalar scale. Symmetry
+is a caller precondition, not checked at runtime. Its custom backward
+symmetrizes the upstream gradient and supports first-order differentiation on
+the symmetric-matrix domain, including repeated eigenvalues. Higher-order
+derivatives are unsupported.
+
+Instantiate the new model directly; the existing `ModelSpec`
+and experiment identifiers keep their previous behavior:
+
+```python
+from paper.models import KthEigvalMonotone
+
+model = KthEigvalMonotone(
+    num_features=3, dim=5, eig_idx=2, n_monotone=2, init_radius=5.0
+)
+```
+
+The last `n_monotone` input columns are monotone; the preceding columns are
+unconstrained. Counts from zero through `num_features` are supported. The
+fixed `alpha` defaults to `num_features**-0.5`; it is a serialized buffer that
+follows dtype/device conversion. `coefficient_matrices()` returns A0 and the
+represented feature matrices. Each forward constructs these coefficients once,
+with one batched squareplus call for the monotone tail, then evaluates all
+input pencils without caching a training graph.
+
+Initialization is designed jointly for the entire pencil. A randomly rotated
+A0 has selected eigenvalue zero, with lower eigenvalues at -1 and higher ones
+at +1. Feature matrices start as `Ai = ci I + Ei`, with fan-in-scaled centers;
+monotone centers lie between `1/(2 sqrt(n))` and `1/sqrt(n)`. Dense, traceless
+perturbations are sampled in A0's eigenbasis with a nonzero coupling to its
+selected eigenvector. A shared normalization enforces both
+`R * sum_i ||Ei||_2 <= 1/4` and `max_i ||Ei||_2 <= 1/(4 sqrt(n))`, including
+the unconstrained features. Consequently, on `|xi| <= R = init_radius`, the
+selected gap is initially at least 1/2 and the monotone coefficients remain
+positive definite. For dimension greater than one, every feature coefficient
+fails to commute with A0; dimension one is necessarily affine. These are
+initialization guarantees, not restrictions on subsequent training. Only after
+constructing these matrices are the monotone coefficients mapped to squareplus
+coordinates using `S = (A - alpha**2 A^{-1}) / 2`.
 
 ## 2. FitStream-native training
 

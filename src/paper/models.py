@@ -1,10 +1,12 @@
 from collections.abc import Callable
 from dataclasses import dataclass
-from math import sqrt
+from math import isfinite, sqrt
 from typing import Literal
 
 import torch
 from torch import nn
+
+from paper.matrix_functions import matrix_squareplus
 
 type ModelKind = Literal["unconstrained", "monotone"]
 
@@ -339,6 +341,140 @@ class KthEigvalLastMonotone(nn.Module):
         all_but_last_mat = self.tril_emb(all_but_last_tril)
         last_mat = torch.diag_embed(x[..., -1:] * square_plus(self.last_diag))
         return torch.linalg.eigvalsh(all_but_last_mat + last_mat)[..., self.eig_idx]
+
+
+class KthEigvalMonotone(nn.Module):
+    """A dense spectral neuron with squareplus coefficients on trailing features.
+
+    The last ``n_monotone`` feature coefficients are full SPD matrices obtained
+    from packed symmetric squareplus coordinates. A0 and the preceding feature
+    coefficients are freely symmetric; ``0 <= n_monotone <= num_features``.
+    The fixed scale ``alpha`` defaults to ``num_features**-0.5`` and is a buffer.
+
+    Initialization controls the whole pencil over ``|x_i| <= init_radius``:
+    A0 has a unit gap around its selected eigenvalue, and Ai = ci I + Ei with
+    ``sum_i init_radius * ||Ei||_2 <= 1/4``. Thus the selected gap remains at
+    least 1/2 initially. For dim > 1, every Ei couples the selected eigenvector
+    of A0 to an orthogonal direction, preventing simultaneous diagonalization.
+    Monotone centers dominate these perturbations, so their Ai are SPD before
+    conversion into squareplus coordinates. For dim = 1 the model is affine.
+
+    Inputs have shape ``(..., num_features)`` and outputs preserve the leading
+    shape. Only first-order differentiation is supported for PSD coefficients;
+    the selected eigenvalue can still be nonsmooth at crossings during training.
+    """
+
+    def __init__(
+        self,
+        num_features: int,
+        dim: int,
+        eig_idx: int | None = None,
+        *,
+        n_monotone: int,
+        alpha: float | None = None,
+        init_radius: float = 5.0,
+    ) -> None:
+        super().__init__()
+        if num_features < 1:
+            raise ValueError(f"num_features must be positive; got {num_features}")
+        if not isinstance(n_monotone, int) or not 0 <= n_monotone <= num_features:
+            raise ValueError(
+                f"n_monotone must be an integer in [0, {num_features}]"
+            )
+        if not isfinite(init_radius) or init_radius <= 0:
+            raise ValueError("init_radius must be finite and positive")
+
+        self.num_features = num_features
+        self.n_monotone = n_monotone
+        self.dim = dim
+        self.eig_idx = _resolve_eig_idx(dim, eig_idx)
+        self.init_radius = init_radius
+        num_tril = dim * (dim + 1) // 2
+        self.base_tril = nn.Parameter(torch.empty(num_tril))
+        self.feature_tril = nn.Parameter(torch.empty(num_features, num_tril))
+        self.tril_emb = TrilEmbed(dim)
+        scale = self.base_tril.new_tensor(
+            _identity_bound(num_features) if alpha is None else alpha
+        )
+        if scale.ndim != 0 or not torch.isfinite(scale) or scale <= 0:
+            raise ValueError(
+                "alpha must be a finite, positive scalar in the model dtype"
+            )
+        self.register_buffer("alpha", scale)
+        self.reset_parameters()
+
+    @torch.no_grad()
+    def reset_parameters(self) -> None:
+        rotation, r = torch.linalg.qr(
+            self.base_tril.new_empty((self.dim, self.dim)).normal_()
+        )
+        rotation *= torch.where(r.diagonal() < 0, -1, 1)
+        spectrum = (
+            torch.arange(self.dim, device=self.base_tril.device) - self.eig_idx
+        ).sign().to(self.base_tril)
+        base = (rotation * spectrum) @ rotation.mT
+
+        bound = _identity_bound(self.num_features)
+        centers = self.feature_tril.new_empty((self.num_features,)).uniform_(
+            -bound, bound
+        )
+        centers[self.num_features - self.n_monotone :].uniform_(bound / 2, bound)
+        identity = torch.eye(
+            self.dim, dtype=self.base_tril.dtype, device=self.base_tril.device
+        )
+        features = centers[:, None, None] * identity
+
+        if self.dim > 1:
+            # Dense, traceless perturbations in A0's eigenbasis. A nonzero
+            # selected-row coupling guarantees [A0, Ai] != 0 for every feature.
+            raw = self.feature_tril.new_empty(
+                (self.num_features, self.dim, self.dim)
+            ).normal_()
+            perturbations = (raw + raw.mT) / 2
+            diagonal = perturbations.diagonal(dim1=-2, dim2=-1)
+            diagonal -= diagonal.mean(dim=-1, keepdim=True)
+            neighbor = (self.eig_idx + 1) % self.dim
+            perturbations[:, self.eig_idx, neighbor] = 1
+            perturbations[:, neighbor, self.eig_idx] = 1
+            norms = torch.linalg.eigvalsh(perturbations).abs().amax(dim=-1)
+            # One shared scale enforces the whole-pencil gap budget and the
+            # per-feature positivity margin, including unconstrained features.
+            scale = torch.minimum(
+                1 / (4 * self.init_radius * norms.sum()), bound / (4 * norms.amax())
+            )
+            features += rotation @ (scale * perturbations) @ rotation.mT
+
+        # Map the jointly initialized SPD coefficients back to raw S only
+        # after establishing their gap, positivity, and noncommutation bounds.
+        if self.n_monotone:
+            positive = features[-self.n_monotone :]
+            inverse = torch.linalg.solve(positive, identity)
+            positive.copy_((positive - self.alpha * (self.alpha * inverse)) / 2)
+
+        i, j = torch.tril_indices(self.dim, self.dim, device=self.base_tril.device)
+        self.base_tril.copy_(
+            _scale_tril_off_diagonal(base[i, j], i == j, sqrt(2))
+        )
+        self.feature_tril.copy_(
+            _scale_tril_off_diagonal(features[:, i, j], i == j, sqrt(2))
+        )
+
+    def coefficient_matrices(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return represented A0 of shape (d, d) and features of shape (n, d, d)."""
+        features = self.tril_emb(self.feature_tril)
+        if self.n_monotone:
+            positive = matrix_squareplus(features[-self.n_monotone :], self.alpha)
+            features = torch.cat((features[: -self.n_monotone], positive), dim=0)
+        return self.tril_emb(self.base_tril), features
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if x.shape[-1:] != (self.num_features,):
+            raise ValueError(
+                f"expected input shape (..., {self.num_features}); got {tuple(x.shape)}"
+            )
+        base, features = self.coefficient_matrices()
+        pencil = base + torch.einsum("...i,ijk->...jk", x, features)
+        return torch.linalg.eigvalsh(pencil)[..., self.eig_idx]
 
 
 @dataclass(frozen=True)
