@@ -78,7 +78,8 @@ models:
 - `SparseLinear` and `FactorizationMachine` implement the Criteo comparison
   families with the same sparse-input convention.
 - `ModelSpec` and `make_model` form the small factory used by synthetic
-  experiments.
+  experiments. A spec declares `dim` and `n_monotone`; its model label follows
+  from whether the monotone tail is empty.
 - `make_seeded_model` scopes model initialization with
   `torch.random.fork_rng`, preserving the caller's global RNG state.
 
@@ -97,9 +98,14 @@ symmetrizes the upstream gradient and supports first-order differentiation on
 the symmetric-matrix domain, including repeated eigenvalues. Higher-order
 derivatives are unsupported.
 
-The synthetic factory uses `n_monotone=1` for monotone fits and `0` for
-unconstrained fits. The bivariate monotone targets constrain only the second
-coordinate. HIGGS uses `n_monotone=0`; Criteo's sparse model is unconstrained.
+Synthetic profiles declare `(target_kind, n_monotone)` fit pairs. The original
+profiles use `n_monotone=1` for monotone fits and `0` for unconstrained fits;
+their bivariate monotone targets constrain only the second coordinate.
+`bivariate_monotone_both` compares `0` and `2` on `monotone-both` targets:
+tensor-product cubic B-splines with coefficients increasing along both axes,
+without requiring nonnegative mixed differences. It reuses the synthetic
+runner, profiles, result schema, and validation-based summary functions.
+HIGGS uses `n_monotone=0`; Criteo's sparse model is unconstrained.
 Both therefore record `n_monotone=0` in results. The old spectral model
 classes and diagonal-only monotone coefficient are removed. To use a larger
 monotone tail directly:

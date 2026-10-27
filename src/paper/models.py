@@ -350,19 +350,13 @@ class SparseKthEigval(nn.Module):
 
 @dataclass(frozen=True)
 class ModelSpec:
-    kind: ModelKind
     dim: int
+    n_monotone: int = 0
     eig_idx: int | None = None
 
     @property
-    def n_monotone(self) -> int:
-        match self.kind:
-            case "unconstrained":
-                return 0
-            case "monotone":
-                return 1
-            case _:
-                raise ValueError(self.kind)
+    def kind(self) -> ModelKind:
+        return "monotone" if self.n_monotone else "unconstrained"
 
 
 def make_model(

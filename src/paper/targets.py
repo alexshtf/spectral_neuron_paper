@@ -7,7 +7,7 @@ import scipy.interpolate as interp
 
 
 type ArrayTarget = Callable[[np.ndarray], np.ndarray]
-type TargetKind = Literal["general", "monotone", "convex"]
+type TargetKind = Literal["general", "monotone", "monotone-both", "convex"]
 
 
 @dataclass(frozen=True)
@@ -142,6 +142,60 @@ def random_monotone_2d(
     return target
 
 
+def random_monotone_both_2d(
+    complexity: int,
+    *,
+    lower: float = -4.0,
+    upper: float = 4.0,
+    rng: np.random.Generator | None = None,
+) -> ArrayTarget:
+    """Build a C2 tensor-product cubic B-spline increasing in both inputs.
+
+    ``complexity >= 4`` is the number of B-spline coefficients per axis.
+    The knot vectors are clamped, with uniformly spaced simple interior knots.
+    Positive lognormal increments generate the coefficient grid: boundary rows
+    use cumulative sums, and C[i, j] = max(C[i-1, j], C[i, j-1]) + increment.
+    A global positive affine standardization preserves these inequalities.
+
+    Each partial derivative is a nonnegative weighted sum of coefficient
+    differences along its axis, guaranteeing monotonicity on [lower, upper]^2.
+    Unlike a double cumulative sum of positive increments, this construction
+    allows mixed coefficient differences of either sign; it does not impose
+    supermodularity. C contains spline coefficients, not interpolation values.
+
+    Inputs have shape (..., 2); outputs preserve the leading shape. Evaluation
+    outside the domain returns NaN rather than extrapolating the guarantee.
+    """
+    if complexity < 4:
+        raise ValueError("cubic B-splines require complexity >= 4")
+    if rng is None:
+        rng = np.random.default_rng(42)
+
+    coefficients = rng.lognormal(size=(complexity, complexity))
+    coefficients[0, 0] = 0
+    coefficients[0, :] = np.cumsum(coefficients[0, :])
+    coefficients[:, 0] = np.cumsum(coefficients[:, 0])
+    for i in range(1, complexity):
+        for j in range(1, complexity):
+            coefficients[i, j] += max(coefficients[i - 1, j], coefficients[i, j - 1])
+    coefficients = _standardize(coefficients)
+
+    knots = np.r_[
+        np.repeat(lower, 3),
+        np.linspace(lower, upper, complexity - 2),
+        np.repeat(upper, 3),
+    ]
+    basis = interp.BSpline(knots, np.eye(complexity), k=3, extrapolate=False)
+
+    def target(x_np: np.ndarray) -> np.ndarray:
+        x = np.asarray(x_np, dtype=float)
+        return np.einsum(
+            "...i,ij,...j->...", basis(x[..., 0]), coefficients, basis(x[..., 1])
+        )
+
+    return target
+
+
 def random_monotone_1d(
     complexity: int,
     *,
@@ -208,6 +262,10 @@ def make_bivariate_target(spec: TargetSpec) -> ArrayTarget:
             )
         case "monotone":
             return random_monotone_2d(
+                spec.complexity, lower=spec.lower, upper=spec.upper, rng=rng
+            )
+        case "monotone-both":
+            return random_monotone_both_2d(
                 spec.complexity, lower=spec.lower, upper=spec.upper, rng=rng
             )
         case _:

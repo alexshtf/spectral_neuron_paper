@@ -10,7 +10,7 @@ export MKL_NUM_THREADS ?= 1
 HIGGS ?=
 CRITEO ?=
 
-.PHONY: setup notebook test univariate bivariate higgs-scaling criteo-scaling higgs-robustness
+.PHONY: setup notebook test univariate bivariate bivariate-monotone-both higgs-scaling criteo-scaling higgs-robustness
 
 # Avoid multiplying worker pools when several targets are requested with -j.
 .NOTPARALLEL:
@@ -24,11 +24,11 @@ notebook:
 test:
 	uv run pytest
 
-univariate bivariate:
+univariate bivariate bivariate-monotone-both:
 	mkdir -p "$(OUT_DIR)"
-	uv run python -m paper.experiments.$@ \
+	uv run python -m paper.experiments.$(subst -,_,$@) \
 		--profile "$(PROFILE)" --workers "$(WORKERS)" \
-		--out "$(OUT_DIR)/$@_$(PROFILE).csv.zst"
+		--out "$(OUT_DIR)/$(subst -,_,$@)_$(PROFILE).csv.zst"
 
 higgs-scaling:
 	@test -n "$(HIGGS)" || { echo "Set HIGGS to the HIGGS CSV path." >&2; exit 1; }

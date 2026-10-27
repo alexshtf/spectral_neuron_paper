@@ -16,7 +16,8 @@ state-of-the-art benchmark submissions.
 Dense spectral experiments use `KthEigvalMonotone`: the last `n_monotone`
 feature matrices are full SPD matrices parametrized by matrix squareplus,
 while A0 and the other coefficients are freely symmetric. Synthetic monotone
-fits use `n_monotone=1` (the second coordinate in the bivariate case);
+fits use `n_monotone=1` (the second coordinate in the original bivariate case)
+or `n_monotone=2` in the `bivariate_monotone_both` experiment;
 unconstrained synthetic fits and HIGGS use `0`. Criteo uses `SparseKthEigval`,
 an unconstrained spectral neuron with weighted sparse feature IDs and sparse
 gradients. Both classes share the same initialization rule for preserving the
@@ -60,13 +61,14 @@ see [Code structure](code_structure.md).
 
 ## Running experiments with Make
 
-The Makefile provides `univariate`, `bivariate`, `higgs-scaling`,
+The Makefile provides `univariate`, `bivariate`, `bivariate-monotone-both`, `higgs-scaling`,
 `criteo-scaling`, and `higgs-robustness` targets. Edit the defaults at the top
 of the Makefile, or override them through the environment or command line:
 
 ```bash
 make univariate WORKERS=8
 WORKERS=8 PROFILE=sanity OUT_DIR=local-runs/check make bivariate
+make bivariate-monotone-both PROFILE=sanity WORKERS=8
 
 make higgs-scaling HIGGS=/path/to/higgs.csv.zstd WORKERS=8
 make criteo-scaling CRITEO=/path/to/train.txt.zstd WORKERS=8
@@ -93,6 +95,20 @@ The univariate and bivariate experiments compare unconstrained and
 shape-constrained spectral models on randomly generated target functions. The
 test inputs are fixed grids and the test targets are noiseless.
 
+`bivariate_monotone_both` compares unconstrained (`n_monotone=0`) and fully
+monotone (`n_monotone=2`) spectral neurons on targets increasing in both inputs.
+The targets are tensor-product cubic B-splines with ordered coefficient grids;
+mixed interactions may have either sign. Complexity is the number of B-spline
+coefficients per axis (5, 9, or 13), with degree fixed at three. The original
+`bivariate` experiment still constrains only the second coordinate.
+
+The new experiment uses the same `sanity`, `small`, and `full` profile budgets,
+learning-rate selection, parallel workers, and progress reporting. Its logs use
+`target_kind="monotone-both"` and work with `synthetic.validate_raw` and
+`synthetic.summarize_results`. Pass its own profile to `validate_raw` so the
+expected fit pairs match. The default output is
+`local-runs/bivariate_monotone_both_<profile>.csv.zst`.
+
 Quick checks:
 
 ```bash
@@ -101,6 +117,8 @@ uv run python -m paper.experiments.univariate --profile sanity \
   --out local-runs/univariate_sanity.csv.zst
 uv run python -m paper.experiments.bivariate --profile sanity \
   --out local-runs/bivariate_sanity.csv.zst
+uv run python -m paper.experiments.bivariate_monotone_both --profile sanity \
+  --workers 8 --out local-runs/bivariate_monotone_both_sanity.csv.zst
 ```
 
 Paper profiles:
@@ -110,6 +128,8 @@ uv run python -m paper.experiments.univariate --profile full \
   --out local-runs/univariate_full.csv.zst
 uv run python -m paper.experiments.bivariate --profile full \
   --out local-runs/bivariate_full.csv.zst
+uv run python -m paper.experiments.bivariate_monotone_both --profile full \
+  --workers 8 --out local-runs/bivariate_monotone_both_full.csv.zst
 ```
 
 Pandas reads these Zstandard-compressed `.csv.zst` files directly. CLI and

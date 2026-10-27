@@ -1,7 +1,13 @@
 import numpy as np
 import pytest
 
-from paper.targets import TargetSpec, make_target, random_monotone_2d
+from paper.targets import (
+    TargetSpec,
+    make_bivariate_target,
+    make_target,
+    random_monotone_2d,
+    random_monotone_both_2d,
+)
 
 
 def test_target_seed_reproducible():
@@ -57,3 +63,60 @@ def test_convex_target_is_convex_on_grid():
     y = make_target(spec)(x)
 
     assert np.all(np.diff(y, n=2) >= -1e-10)
+
+
+@pytest.mark.parametrize("complexity", [4, 5, 9, 13])
+def test_monotone_both_target_preserves_order_on_both_axes(complexity):
+    spec = TargetSpec("monotone-both", complexity, seed=123, lower=-2, upper=3)
+    target = make_bivariate_target(spec)
+    grid = np.linspace(spec.lower, spec.upper, 101)
+    points = np.stack(np.meshgrid(grid, grid, indexing="ij"), axis=-1)
+    values = target(points)
+
+    assert values.shape == points.shape[:-1]
+    assert np.isfinite(values).all()
+    assert np.all(np.diff(values, axis=0) >= -1e-12)
+    assert np.all(np.diff(values, axis=1) >= -1e-12)
+    np.testing.assert_allclose(target(points.reshape(-1, 2)), values.ravel())
+    np.testing.assert_allclose(target(points[0, 0]), values[0, 0])
+
+
+def test_monotone_both_target_is_reproducible_and_seed_dependent():
+    points = np.random.default_rng(17).uniform(-4, 4, size=(32, 2))
+    first = make_bivariate_target(TargetSpec("monotone-both", 9, 123))(points)
+    repeated = make_bivariate_target(TargetSpec("monotone-both", 9, 123))(points)
+    different = make_bivariate_target(TargetSpec("monotone-both", 9, 124))(points)
+
+    np.testing.assert_array_equal(first, repeated)
+    assert not np.allclose(first, different)
+
+
+def test_monotone_both_target_allows_both_signs_of_interaction():
+    target = random_monotone_both_2d(9, rng=np.random.default_rng(123))
+    grid = np.linspace(-4, 4, 101)
+    values = target(np.stack(np.meshgrid(grid, grid, indexing="ij"), axis=-1))
+    mixed = np.diff(np.diff(values, axis=0), axis=1)
+
+    # Detect accidental additivity or supermodularity from double cumulative sums.
+    assert mixed.min() < -1e-4
+    assert mixed.max() > 1e-4
+
+
+def test_monotone_both_target_is_c2_across_interior_knots():
+    target = random_monotone_both_2d(9, rng=np.random.default_rng(123))
+    knots = np.linspace(-4, 4, 7)[1:-1]
+    h = 1e-4
+    for axis in (0, 1):
+        points = np.full((len(knots), 5, 2), 0.3)
+        points[..., axis] = knots[:, None] + h * np.arange(-2, 3)
+        values = target(points)
+        first = np.diff(values, axis=-1) / h
+        second = np.diff(values, n=2, axis=-1) / h**2
+
+        np.testing.assert_allclose(first[:, 1], first[:, 2], atol=1e-4)
+        np.testing.assert_allclose(second[:, 0], second[:, 2], atol=2e-4)
+
+
+def test_monotone_both_target_requires_enough_coefficients_for_a_cubic():
+    with pytest.raises(ValueError, match="complexity >= 4"):
+        random_monotone_both_2d(3)

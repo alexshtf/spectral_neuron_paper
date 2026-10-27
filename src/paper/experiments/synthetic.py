@@ -17,7 +17,6 @@ from paper.experiments.results import (
 from paper.experiments.runner import run_many
 from paper.models import (
     SPECTRAL_MODEL,
-    ModelKind,
     ModelSpec,
     make_model,
     make_seeded_model,
@@ -63,10 +62,10 @@ CURVE_COLUMNS = [
     "train_size",
 ]
 
-FITS: tuple[tuple[TargetKind, ModelKind], ...] = (
-    ("general", "unconstrained"),
-    ("monotone", "unconstrained"),
-    ("monotone", "monotone"),
+FITS: tuple[tuple[TargetKind, int], ...] = (
+    ("general", 0),
+    ("monotone", 0),
+    ("monotone", 1),
 )
 
 _DEFAULT_BATCH_SIZE = 32
@@ -82,6 +81,8 @@ class Profile:
     train_sizes: tuple[int, ...]
     batch_size: int = _DEFAULT_BATCH_SIZE
     noise_stds: tuple[float, ...] = (0.0,)
+    # Each fit specifies the target kind and the number of monotone features.
+    fits: tuple[tuple[TargetKind, int], ...] = FITS
 
 
 def _train_sizes(*steps: int) -> tuple[int, ...]:
@@ -139,7 +140,7 @@ class RunGrid:
             len(self.profile.dims)
             * len(self.profile.complexities)
             * len(self.profile.target_seeds)
-            * len(FITS)
+            * len(self.profile.fits)
             * len(self.profile.noise_stds)
             * len(self.profile.lrs)
             * len(self.profile.init_seeds)
@@ -150,7 +151,7 @@ class RunGrid:
             dim,
             complexity,
             target_seed,
-            (target_kind, model_kind),
+            (target_kind, n_monotone),
             noise_std,
             lr,
             init_seed,
@@ -158,7 +159,7 @@ class RunGrid:
             self.profile.dims,
             self.profile.complexities,
             self.profile.target_seeds,
-            FITS,
+            self.profile.fits,
             self.profile.noise_stds,
             self.profile.lrs,
             self.profile.init_seeds,
@@ -166,7 +167,7 @@ class RunGrid:
             yield RunConfig(
                 target_spec=TargetSpec(target_kind, complexity, target_seed),
                 noise_std=noise_std,
-                model_spec=ModelSpec(model_kind, dim),
+                model_spec=ModelSpec(dim, n_monotone=n_monotone),
                 lr=lr,
                 init_seed=init_seed,
             )
