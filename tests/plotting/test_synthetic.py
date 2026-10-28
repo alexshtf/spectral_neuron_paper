@@ -29,11 +29,13 @@ def _row(
     }
 
 
-def test_plot_monotone_scaling_pairs_models_by_dimension():
+@pytest.mark.parametrize("target_kind", ["monotone", "monotone-both"])
+def test_plot_monotone_scaling_pairs_models_by_dimension(target_kind):
     summary = pd.DataFrame(
         [
             _row(
-                complexity=complexity, dim=dim, model=model, train_size=train_size
+                complexity=complexity, dim=dim, model=model, train_size=train_size,
+                target_kind=target_kind,
             )
             for complexity in (5, 10)
             for dim in (3, 5)
@@ -145,12 +147,34 @@ def test_monotone_scaling_requires_the_intended_model_pair():
         plot_monotone_scaling(summary)
 
 
+def test_monotone_scaling_rejects_mixed_target_families():
+    summary = pd.DataFrame(
+        [
+            _row(
+                complexity=5, dim=5, model=model, train_size=32,
+                target_kind=target_kind,
+            )
+            for target_kind in ("monotone", "monotone-both")
+            for model in ("unconstrained", "monotone")
+        ]
+    )
+
+    with pytest.raises(ValueError, match="expected target_kind"):
+        plot_monotone_scaling(summary)
+
+
 @pytest.mark.parametrize(
     ("plotter", "target_kind", "models", "expected_axes"),
     [
         (
             plot_monotone_scaling,
             "monotone",
+            ("unconstrained", "monotone"),
+            4,
+        ),
+        (
+            plot_monotone_scaling,
+            "monotone-both",
             ("unconstrained", "monotone"),
             4,
         ),

@@ -119,10 +119,12 @@ def _check_scaling_columns(summary: pd.DataFrame) -> None:
         raise ValueError(f"summary is missing columns: {sorted(missing)}")
 
 
-def _check_target_kind(summary: pd.DataFrame, expected: str) -> None:
+def _check_target_kind(summary: pd.DataFrame, *expected: str) -> None:
     target_kinds = sorted(summary["target_kind"].dropna().unique())
-    if target_kinds != [expected]:
-        raise ValueError(f"expected target_kind={expected!r}, got {target_kinds}")
+    if len(target_kinds) != 1 or target_kinds[0] not in expected:
+        raise ValueError(
+            f"expected target_kind to be one of {expected}, got {target_kinds}"
+        )
 
 
 def _noise_stds(summary: pd.DataFrame) -> list[float]:
@@ -278,7 +280,7 @@ def plot_general_scaling(summary: pd.DataFrame) -> Figure:
 
 def plot_monotone_scaling(summary: pd.DataFrame) -> Figure:
     _check_scaling_columns(summary)
-    _check_target_kind(summary, "monotone")
+    _check_target_kind(summary, "monotone", "monotone-both")
     if set(summary["model"].unique()) != set(_MONOTONE_MODEL_PAIR):
         raise ValueError(
             "monotone scaling expects unconstrained and monotone models"

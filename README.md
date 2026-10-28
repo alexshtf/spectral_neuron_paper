@@ -257,18 +257,22 @@ values without changing the experiment protocol.
 
 The notebooks are deliberately analysis-only: they read new results from
 `local-runs/`, validate the expected model and experiment grid, summarize across
-seeds, and plot. Historical artifacts in `notebooks/runs/` retain the old model
-and schema; use their producing commits for analysis. After rerunning an
+seeds, and plot. The bivariate-both notebook falls back to its retained result
+in `notebooks/runs/` when no local run exists. Older artifacts there retain
+the old model and schema; use their producing commits for analysis. After rerunning an
 experiment, execute and save its notebook from the repository root, for example:
 
 ```bash
 uv run jupyter execute --inplace notebooks/univariate_fitting.ipynb
+uv run jupyter execute --inplace notebooks/bivariate_monotone_both_fitting.ipynb
 ```
 
 The retained notebooks are:
 
 - `math_props.ipynb` — elementary spectral properties;
 - `univariate_fitting.ipynb` and `bivariate_fitting.ipynb` — synthetic scaling;
+- `bivariate_monotone_both_fitting.ipynb` — scaling and target surfaces for
+  bivariate functions monotone in both inputs, with final-budget comparisons;
 - `higgs_scaling.ipynb` and `criteo_scaling.ipynb` — real-data scaling;
 - `higgs_robustness.ipynb` — feature-sensitivity histograms.
 
