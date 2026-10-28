@@ -337,8 +337,8 @@ The implementation is split by scientific domain:
 
 The notebooks in [`notebooks/`](notebooks/) are deliberately thin. They load a
 raw artifact from `local-runs/`, validate its expected grid, select and summarize
-it, and call the plotting API. The historical artifacts remain in
-[`notebooks/runs`](notebooks/runs/README.md); use their recorded producing
+it, and call the plotting API. Retained artifacts and their manifest also live in
+[`local-runs`](local-runs/README.md); use their recorded producing
 commits to reproduce the old models and result schemas.
 
 ## 5. Tests as executable documentation

@@ -54,8 +54,8 @@ see [Code structure](code_structure.md).
   reusable synthetic-data and training components.
 - `src/paper/experiments/` contains the executable experiment modules.
 - `notebooks/` loads saved results, summarizes them, and produces the figures.
-- `notebooks/runs/` contains the retained paper results and their
-  [provenance manifest](notebooks/runs/README.md).
+- `local-runs/` contains experiment outputs, retained results, and their
+  [provenance manifest](local-runs/README.md).
 - `plots/` and `visuals/` contain manuscript-ready figure exports.
 - `tests/` protects the model mathematics and experiment-selection contracts.
 
@@ -133,8 +133,9 @@ uv run python -m paper.experiments.bivariate_monotone_both --profile full \
 ```
 
 Pandas reads these Zstandard-compressed `.csv.zst` files directly. CLI and
-notebook defaults use `local-runs/`, keeping reruns separate from frozen paper
-results. If Make's `OUT_DIR` is overridden, set the notebook's result path too.
+notebook defaults use `local-runs/`. Retained artifacts are tracked there;
+additional local outputs are ignored by Git. If Make's `OUT_DIR` is overridden,
+set the notebook's result path too.
 
 ## Real-data experiments
 
@@ -257,9 +258,9 @@ values without changing the experiment protocol.
 
 The notebooks are deliberately analysis-only: they read new results from
 `local-runs/`, validate the expected model and experiment grid, summarize across
-seeds, and plot. The bivariate-both notebook falls back to its retained result
-in `notebooks/runs/` when no local run exists. Older artifacts there retain
-the old model and schema; use their producing commits for analysis. After rerunning an
+seeds, and plot. All result paths resolve directly to `local-runs/`. Older
+artifacts retain their original model and schema; use their producing commits
+for analysis. After rerunning an
 experiment, execute and save its notebook from the repository root, for example:
 
 ```bash
