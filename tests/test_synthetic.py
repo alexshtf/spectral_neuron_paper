@@ -14,7 +14,7 @@ from paper.experiments.synthetic import (
     validate_raw,
 )
 from paper.experiments.univariate import run_profile as run_univariate
-from paper.models import SPECTRAL_MODEL, KthEigvalMonotone
+from paper.models import KthEigvalMonotone
 
 
 _EXPECTED_FIT_PAIRS = {
@@ -64,7 +64,7 @@ def _row(
     init_seed: int = 0,
 ):
     return {
-        "spectral_model": SPECTRAL_MODEL,
+        "spectral_model": "symmetric",
         "target_kind": "monotone",
         "complexity": 5,
         "target_seed": target_seed,
@@ -102,6 +102,7 @@ def test_tiny_profile_produces_valid_raw_logs_and_summary(runner, monkeypatch):
 
     assert not summarize_results(raw).empty
     assert sorted(constructed) == [0, 0, 1]
+    assert set(raw.loc[raw["n_monotone"] > 0, "spectral_model"]) == {"triangular-gram"}
     assert raw["n_monotone"].eq(raw["model"].eq("monotone").astype(int)).all()
 
 
@@ -209,7 +210,13 @@ def test_summary_orders_each_curve_by_training_budget():
                 val_rmse=1 / step,
                 test_rmse=1 / step,
             )
-            | {"model": model, "n_monotone": int(model == "monotone")}
+            | {
+                "model": model,
+                "n_monotone": int(model == "monotone"),
+                "spectral_model": (
+                    "triangular-gram" if model == "monotone" else "symmetric"
+                ),
+            }
             for model in ("unconstrained", "monotone")
             for step in (1, 2)
         ]
@@ -217,12 +224,10 @@ def test_summary_orders_each_curve_by_training_budget():
 
     summary = summarize_results(raw)
 
-    assert list(zip(summary["model"], summary["train_size"])) == [
-        ("monotone", 4),
-        ("monotone", 8),
-        ("unconstrained", 4),
-        ("unconstrained", 8),
-    ]
+    assert summary.groupby("model")["train_size"].agg(list).to_dict() == {
+        "monotone": [4, 8],
+        "unconstrained": [4, 8],
+    }
 
 
 def test_summary_rejects_inconsistent_checkpoint_grids():

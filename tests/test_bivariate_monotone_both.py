@@ -38,12 +38,13 @@ def test_profile_fits_both_monotone_features_and_reports_progress(monkeypatch):
 
     synthetic.validate_raw(raw, profile)
     assert sorted(constructed) == [(2, 0), (2, 0), (2, 2), (2, 2)]
+    assert set(raw["spectral_model"]) == {"symmetric", "triangular-gram"}
     assert set(raw["target_kind"]) == {"monotone-both"}
     assert set(zip(raw["model"], raw["n_monotone"])) == {
         ("unconstrained", 0), ("monotone", 2)
     }
     summary = synthetic.summarize_results(raw)
-    assert len(summary) == 8  # Two models, two noise levels, two budgets.
+    assert len(summary) == 8  # Two arms, two noise levels, two budgets.
     assert summary["n"].eq(1).all()
     assert "4/4" in progress.getvalue()
 

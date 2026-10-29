@@ -14,7 +14,7 @@ shape control and explicit feature-sensitivity bounds. They are not intended as
 state-of-the-art benchmark submissions.
 
 Dense spectral experiments use `KthEigvalMonotone`: the last `n_monotone`
-feature matrices are full SPD matrices parametrized by matrix squareplus,
+feature matrices are PSD, parametrized by triangular Gram,
 while A0 and the other coefficients are freely symmetric. Synthetic monotone
 fits use `n_monotone=1` (the second coordinate in the original bivariate case)
 or `n_monotone=2` in the `bivariate_monotone_both` experiment;
@@ -23,7 +23,8 @@ an unconstrained spectral neuron with weighted sparse feature IDs and sparse
 gradients. Both classes share the same initialization rule for preserving the
 eigenvalue gap and preventing simultaneous diagonalization.
 
-New results record `spectral_model="matrix-squareplus"` and `n_monotone`.
+Results identify the coefficients with `spectral_model`: `symmetric` or
+`triangular-gram`, together with `n_monotone`. HIGGS and Criteo use `symmetric`.
 Rerun HIGGS scaling before its robustness analysis: old scaling results are
 incompatible with the new model's initialization and tuning.
 
@@ -97,6 +98,9 @@ test inputs are fixed grids and the test targets are noiseless.
 
 `bivariate_monotone_both` compares unconstrained (`n_monotone=0`) and fully
 monotone (`n_monotone=2`) spectral neurons on targets increasing in both inputs.
+Gram learns raw lower-triangular entries of L and forms `A = L @ L.T`, with
+Cholesky used only for initialization. Parameter counts match the unconstrained
+model; Adam uses no weight decay, and each arm selects its own learning rate.
 The targets are tensor-product cubic B-splines with ordered coefficient grids;
 mixed interactions may have either sign. Complexity is the number of B-spline
 coefficients per axis (5, 9, or 13), with degree fixed at three. The original
@@ -106,7 +110,7 @@ The new experiment uses the same `sanity`, `small`, and `full` profile budgets,
 learning-rate selection, parallel workers, and progress reporting. Its logs use
 `target_kind="monotone-both"` and work with `synthetic.validate_raw` and
 `synthetic.summarize_results`. Pass its own profile to `validate_raw` so the
-expected fit pairs match. The default output is
+expected fits match. The default output is
 `local-runs/bivariate_monotone_both_<profile>.csv.zst`.
 
 Quick checks:

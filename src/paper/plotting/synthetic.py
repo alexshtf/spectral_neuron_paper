@@ -30,8 +30,6 @@ MODEL_LINESTYLES = {
 }
 SYNTHETIC_TRAIN_SIZE_LABEL = "training-sample budget"
 
-_MONOTONE_MODEL_PAIR = ("unconstrained", "monotone")
-
 
 def _scaling_dim_colors(dims: list[int]) -> dict[int, str]:
     color_cycle = plt.rcParams["axes.prop_cycle"].by_key()["color"]
@@ -144,7 +142,7 @@ def _grid_figure_size(summary: pd.DataFrame) -> tuple[float, float]:
     return 4.5 * n_cols, 3.5 * n_rows
 
 
-def _pairwise_figure_size(summary: pd.DataFrame) -> tuple[float, float]:
+def _comparison_figure_size(summary: pd.DataFrame) -> tuple[float, float]:
     return (
         4.0 * summary["dim"].nunique(),
         3.0 * summary["complexity"].nunique(),
@@ -196,14 +194,15 @@ def _plot_scaling_grid(
     return fig
 
 
-def _plot_pairwise_scaling(
+def _plot_monotone_comparison(
     summary: pd.DataFrame,
     *,
     container: FigureContainer | None = None,
 ) -> FigureContainer:
-    paired = summary.loc[summary["model"].isin(_MONOTONE_MODEL_PAIR)].copy()
-    complexities = sorted(paired["complexity"].unique())
-    dims = sorted(paired["dim"].unique())
+    models = _ordered_models(summary["model"].unique())
+    styles = _scaling_model_linestyles(models)
+    complexities = sorted(summary["complexity"].unique())
+    dims = sorted(summary["dim"].unique())
     fig, axs = _subplot_matrix(
         len(complexities),
         len(dims),
@@ -215,21 +214,21 @@ def _plot_pairwise_scaling(
     for row, complexity in enumerate(complexities):
         for col, dim in enumerate(dims):
             ax = axs[row, col]
-            sub = paired.loc[
-                (paired["complexity"] == complexity) & (paired["dim"] == dim)
+            sub = summary.loc[
+                (summary["complexity"] == complexity) & (summary["dim"] == dim)
             ]
             if sub.empty:
                 ax.set_visible(False)
                 continue
 
-            for model in _MONOTONE_MODEL_PAIR:
+            for model in models:
                 group = sub.loc[sub["model"] == model]
                 if not group.empty:
                     _plot_curve(
                         ax,
                         group,
                         label=model,
-                        linestyle=MODEL_LINESTYLES[model],
+                        linestyle=styles[model],
                     )
 
             ax.set_title(f"complexity={complexity}, dim={dim}")
@@ -281,14 +280,14 @@ def plot_general_scaling(summary: pd.DataFrame) -> Figure:
 def plot_monotone_scaling(summary: pd.DataFrame) -> Figure:
     _check_scaling_columns(summary)
     _check_target_kind(summary, "monotone", "monotone-both")
-    if set(summary["model"].unique()) != set(_MONOTONE_MODEL_PAIR):
+    if set(summary["model"].unique()) != {"unconstrained", "monotone"}:
         raise ValueError(
             "monotone scaling expects unconstrained and monotone models"
         )
     if len(_noise_stds(summary)) > 1:
         return _plot_noise_subfigures(
             summary,
-            _plot_pairwise_scaling,
-            _pairwise_figure_size(summary),
+            _plot_monotone_comparison,
+            _comparison_figure_size(summary),
         )
-    return cast(Figure, _plot_pairwise_scaling(summary))
+    return cast(Figure, _plot_monotone_comparison(summary))

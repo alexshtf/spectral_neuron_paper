@@ -61,7 +61,7 @@ models:
 
   ```text
   features
-    -> affine triangular coordinates (with squareplus on monotone coefficients)
+    -> affine triangular coordinates (with Gram on monotone coefficients)
     -> symmetric matrix
     -> ordered eigenvalues
     -> selected eigenvalue
@@ -88,20 +88,11 @@ generators: general, monotone, and convex targets in one or two dimensions.
 `TargetSpec` is their reproducible identity, while `make_target` and
 `make_bivariate_target` perform seeded dispatch.
 
-[`matrix_functions.py`](src/paper/matrix_functions.py) provides the standalone
-`matrix_squareplus(S, alpha)` primitive, computing
-`S + sqrt(S @ S + alpha**2 I)` with a principal matrix square root. It requires
-symmetric float32/float64 inputs, such as the output of `TrilEmbed`, and accepts
-arbitrary leading batch dimensions and a fixed positive scalar scale. Symmetry
-is a caller precondition, not checked at runtime. Its custom backward
-symmetrizes the upstream gradient and supports first-order differentiation on
-the symmetric-matrix domain, including repeated eigenvalues. Higher-order
-derivatives are unsupported.
-
 Synthetic profiles declare `(target_kind, n_monotone)` fit pairs. The original
 profiles use `n_monotone=1` for monotone fits and `0` for unconstrained fits;
 their bivariate monotone targets constrain only the second coordinate.
-`bivariate_monotone_both` compares `0` and `2` on `monotone-both` targets:
+`bivariate_monotone_both` compares unconstrained and `n_monotone=2` Gram
+neurons on `monotone-both` targets:
 tensor-product cubic B-splines with coefficients increasing along both axes,
 without requiring nonnegative mixed differences. It reuses the synthetic
 runner, profiles, result schema, and validation-based summary functions.
@@ -119,9 +110,8 @@ model = KthEigvalMonotone(
 ```
 
 The last `n_monotone` columns are monotone; preceding columns are
-unconstrained. Counts from zero through `num_features` are supported. The
-fixed `alpha` defaults to `num_features**-0.5`; it is a serialized buffer that
-follows dtype/device conversion. `coefficient_matrices(dtype=...)` returns A0
+unconstrained. Counts from zero through `num_features` are supported.
+`coefficient_matrices(dtype=...)` returns A0
 and the represented feature matrices, optionally promoting coordinates before
 embedding them. This is also the interface used by HIGGS robustness. Each
 forward transforms the monotone coefficients once and sums in packed symmetric
@@ -142,8 +132,11 @@ Each perturbation is normalized to Frobenius norm
 For any `fan_in` terms with weights bounded by R, the perturbation of the pencil
 has operator norm at most 1/4. Weyl's inequality then leaves the selected gap
 at least 1/2. The positive centers dominate their perturbations, so monotone
-coefficients are SPD before conversion to squareplus coordinates via
-`S = (A - alpha**2 A^{-1}) / 2`. Dimension one is necessarily affine.
+coefficients are SPD before conversion to Gram coordinates via Cholesky.
+Gram stores the raw lower
+triangle of L (no off-diagonal scaling and no diagonal transform) and forms
+`A = L @ L.T`. This needs no coefficient factorization during training and
+allows singular PSD matrices. Dimension one is necessarily affine.
 
 For sparse inputs, `num_features` is the vocabulary size and `num_fields` is
 the number of active IDs per example. The same bound applies even when IDs
@@ -151,9 +144,11 @@ repeat. Initialization fills the packed parameter table in place, and training
 looks up only active rows. The sparse class needs no dense input vectors,
 monotone-coordinate transformation, or dataset-specific initialization policy.
 
-New result files record `spectral_model="matrix-squareplus"` and `n_monotone`.
-Validation requires this identity, including when HIGGS robustness selects
-learning rates from scaling results. The CLI and notebook default paths now
+Result files record `spectral_model` as `symmetric` or `triangular-gram`,
+along with `n_monotone`. Run identity,
+checkpoint and learning-rate selection, summaries, and plots distinguish these
+arms. HIGGS and Criteo use `symmetric`; HIGGS robustness
+validates it when selecting learning rates from scaling results. The CLI and notebook default paths now
 use `local-runs/`, matching Make's default output directory.
 
 ## 2. FitStream-native training

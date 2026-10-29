@@ -16,7 +16,6 @@ from paper.experiments.results import (
 )
 from paper.experiments.runner import run_many
 from paper.models import (
-    SPECTRAL_MODEL,
     ModelSpec,
     make_model,
     make_seeded_model,
@@ -62,6 +61,7 @@ CURVE_COLUMNS = [
     "train_size",
 ]
 
+
 FITS: tuple[tuple[TargetKind, int], ...] = (
     ("general", 0),
     ("monotone", 0),
@@ -81,7 +81,6 @@ class Profile:
     train_sizes: tuple[int, ...]
     batch_size: int = _DEFAULT_BATCH_SIZE
     noise_stds: tuple[float, ...] = (0.0,)
-    # Each fit specifies the target kind and the number of monotone features.
     fits: tuple[tuple[TargetKind, int], ...] = FITS
 
 
@@ -185,7 +184,7 @@ def _with_metadata(
     df: pd.DataFrame, *, config: RunConfig, batch_size: int
 ) -> pd.DataFrame:
     metadata = {
-        "spectral_model": SPECTRAL_MODEL,
+        "spectral_model": config.model_spec.spectral_model,
         "target_kind": config.target_spec.kind,
         "complexity": config.target_spec.complexity,
         "target_seed": config.target_spec.seed,
@@ -362,7 +361,7 @@ def validate_raw(raw: pd.DataFrame, profile: Profile) -> None:
     base_columns = [column for column in RUN_ID_COLUMNS if column != "lr"]
     expected_configs = {
         (
-            SPECTRAL_MODEL,
+            config.model_spec.spectral_model,
             config.target_spec.kind,
             config.target_spec.complexity,
             config.target_spec.seed,

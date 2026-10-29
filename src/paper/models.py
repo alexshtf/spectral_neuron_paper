@@ -6,10 +6,8 @@ from typing import Literal
 import torch
 from torch import nn
 
-from paper.matrix_functions import matrix_squareplus
-
 type ModelKind = Literal["unconstrained", "monotone"]
-SPECTRAL_MODEL = "matrix-squareplus"
+SPECTRAL_MODEL = "symmetric"
 
 
 def make_seeded_model(factory: Callable[[], nn.Module], *, seed: int) -> nn.Module:
@@ -108,6 +106,13 @@ class TrilEmbed(nn.Module):
             *x.shape[:-1], self.dim, self.dim
         )
 
+    def lower(self, x: torch.Tensor) -> torch.Tensor:
+        """Embed raw lower-triangular entries, without symmetric scaling."""
+        i, j = torch.tril_indices(self.dim, self.dim, device=x.device)
+        matrix = x.new_zeros(*x.shape[:-1], self.dim, self.dim)
+        matrix[..., i, j] = x
+        return matrix
+
     def pack(self, matrix: torch.Tensor) -> torch.Tensor:
         """Return isometric coordinates of a symmetric matrix."""
         i, j = torch.tril_indices(self.dim, self.dim, device=matrix.device)
@@ -196,12 +201,13 @@ def matched_fm_rank(spectral_dim: int) -> int:
 
 
 class KthEigvalMonotone(nn.Module):
-    """A dense spectral neuron with squareplus coefficients on trailing features.
+    """A dense spectral neuron with PSD coefficients on trailing features.
 
-    The last ``n_monotone`` feature coefficients are full SPD matrices obtained
-    from packed symmetric squareplus coordinates. A0 and the preceding feature
-    coefficients are freely symmetric; ``0 <= n_monotone <= num_features``.
-    The fixed scale ``alpha`` defaults to ``num_features**-0.5`` and is a buffer.
+    The last ``n_monotone`` coefficients are A = L L^T, where the learned
+    coordinates are the raw lower-triangular entries of L, including its
+    unconstrained diagonal. A0 and preceding coefficients are freely symmetric.
+    Cholesky initializes the factors from SPD matrices; training uses matrix
+    multiplication and can reach singular PSD coefficients.
 
     Initialization gives A0 a unit gap and dense, noncommuting feature matrices.
     The selected gap stays at least 1/2 on ``|x_i| <= init_radius`` initially;
@@ -209,8 +215,7 @@ class KthEigvalMonotone(nn.Module):
     during training. For dim = 1 the model is affine.
 
     Inputs have shape ``(..., num_features)``; outputs preserve the leading
-    shape. Only first-order differentiation is supported for PSD coefficients;
-    eigenvalue crossings can still be nonsmooth during training.
+    shape. The selected eigenvalue can be nonsmooth at crossings during training.
     """
 
     def __init__(
@@ -220,7 +225,6 @@ class KthEigvalMonotone(nn.Module):
         eig_idx: int | None = None,
         *,
         n_monotone: int,
-        alpha: float | None = None,
         init_radius: float = 5.0,
     ) -> None:
         super().__init__()
@@ -239,14 +243,6 @@ class KthEigvalMonotone(nn.Module):
         self.base_tril = nn.Parameter(torch.empty(num_tril))
         self.feature_tril = nn.Parameter(torch.empty(num_features, num_tril))
         self.tril_emb = TrilEmbed(dim)
-        scale = self.base_tril.new_tensor(
-            _identity_bound(num_features) if alpha is None else alpha
-        )
-        if scale.ndim != 0 or not torch.isfinite(scale) or scale <= 0:
-            raise ValueError(
-                "alpha must be a finite, positive scalar in the model dtype"
-            )
-        self.register_buffer("alpha", scale)
         self.reset_parameters()
 
     @torch.no_grad()
@@ -263,15 +259,15 @@ class KthEigvalMonotone(nn.Module):
         if self.n_monotone:
             coordinates = self.feature_tril[-self.n_monotone :]
             positive = self.tril_emb(coordinates)
-            inverse = torch.linalg.inv(positive)
-            raw = (positive - self.alpha * (self.alpha * inverse)) / 2
-            coordinates.copy_(self.tril_emb.pack(raw))
+            factor = torch.linalg.cholesky(positive)
+            i, j = torch.tril_indices(self.dim, self.dim, device=factor.device)
+            coordinates.copy_(factor[..., i, j])
 
     def _feature_coordinates(self, dtype: torch.dtype | None = None) -> torch.Tensor:
         coordinates = self.feature_tril.to(dtype=dtype)
         if self.n_monotone:
-            raw = self.tril_emb(coordinates[-self.n_monotone :])
-            positive = self.tril_emb.pack(matrix_squareplus(raw, self.alpha))
+            factor = self.tril_emb.lower(coordinates[-self.n_monotone :])
+            positive = self.tril_emb.pack(factor @ factor.mT)
             coordinates = torch.cat((coordinates[: -self.n_monotone], positive))
         return coordinates
 
@@ -353,6 +349,10 @@ class ModelSpec:
     dim: int
     n_monotone: int = 0
     eig_idx: int | None = None
+
+    @property
+    def spectral_model(self) -> str:
+        return "triangular-gram" if self.n_monotone else "symmetric"
 
     @property
     def kind(self) -> ModelKind:
