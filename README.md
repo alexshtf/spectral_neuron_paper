@@ -82,6 +82,9 @@ experiment-specific filename that includes the profile. Run `higgs-scaling`
 before `higgs-robustness`, using the same `PROFILE` and `OUT_DIR`, so the
 robustness experiment can read its scaling results.
 
+Experiment targets require Linux `taskset` and restrict the experiment process
+and its workers to CPUs `0` through `WORKERS - 1` (the first `WORKERS` CPUs).
+
 Make exports `OMP_NUM_THREADS=1` and `MKL_NUM_THREADS=1` before Python starts
 to avoid nested numerical parallelism across workers. These defaults can also
 be edited or overridden. The real-data runners additionally set PyTorch to

@@ -26,28 +26,28 @@ test:
 
 univariate bivariate bivariate-monotone-both:
 	mkdir -p "$(OUT_DIR)"
-	uv run python -m paper.experiments.$(subst -,_,$@) \
+	taskset -c 0-$$(( $(WORKERS) - 1 )) uv run python -m paper.experiments.$(subst -,_,$@) \
 		--profile "$(PROFILE)" --workers "$(WORKERS)" \
 		--out "$(OUT_DIR)/$(subst -,_,$@)_$(PROFILE).csv.zst"
 
 higgs-scaling:
 	@test -n "$(HIGGS)" || { echo "Set HIGGS to the HIGGS CSV path." >&2; exit 1; }
 	mkdir -p "$(OUT_DIR)"
-	uv run python -m paper.experiments.higgs_scaling \
+	taskset -c 0-$$(( $(WORKERS) - 1 )) uv run python -m paper.experiments.higgs_scaling \
 		--data "$(HIGGS)" --profile "$(PROFILE)" --workers "$(WORKERS)" \
 		--out "$(OUT_DIR)/higgs_scaling_$(PROFILE)_repeated_shuffle.csv"
 
 criteo-scaling:
 	@test -n "$(CRITEO)" || { echo "Set CRITEO to the Criteo TSV path." >&2; exit 1; }
 	mkdir -p "$(OUT_DIR)"
-	uv run python -m paper.experiments.criteo_scaling \
+	taskset -c 0-$$(( $(WORKERS) - 1 )) uv run python -m paper.experiments.criteo_scaling \
 		--data "$(CRITEO)" --profile "$(PROFILE)" --workers "$(WORKERS)" \
 		--out "$(OUT_DIR)/criteo_scaling_$(PROFILE)_repeated_shuffle.csv"
 
 higgs-robustness:
 	@test -n "$(HIGGS)" || { echo "Set HIGGS to the HIGGS CSV path." >&2; exit 1; }
 	mkdir -p "$(OUT_DIR)"
-	uv run python -m paper.experiments.higgs_robustness \
+	taskset -c 0-$$(( $(WORKERS) - 1 )) uv run python -m paper.experiments.higgs_robustness \
 		--data "$(HIGGS)" --profile "$(PROFILE)" --workers "$(WORKERS)" \
 		--scaling-results "$(OUT_DIR)/higgs_scaling_$(PROFILE)_repeated_shuffle.csv" \
 		--noise-level 0.5 \
