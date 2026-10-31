@@ -175,17 +175,21 @@ def test_checkpoint_selection_is_per_run_and_keeps_the_earliest_tie():
     assert selected["step"].tolist() == [1, 1, 1, 2]
 
 
-def test_learning_rate_selection_uses_validation_not_test():
-    checkpoints = pd.DataFrame(
-        [
-            _row(step=1, train_size=4, lr=0.01, val_rmse=2.0, test_rmse=0.1),
-            _row(step=1, train_size=4, lr=0.1, val_rmse=1.0, test_rmse=10.0),
-        ]
-    )
+def test_learning_rate_selection_is_per_representation_and_uses_validation():
+    checkpoints = pd.DataFrame([
+        _row(step=1, train_size=4, lr=lr, val_rmse=validation, test_rmse=test)
+        | {"spectral_model": representation}
+        for representation, scores in (
+            ("symmetric", ((2.0, 0.1), (1.0, 10.0))),
+            ("shifted-gram", ((1.0, 10.0), (2.0, 0.1))),
+        )
+        for lr, (validation, test) in zip((0.01, 0.1), scores)
+    ])
 
-    selected = select_evaluations(checkpoints)
-
-    assert selected["selected_lr"].unique().tolist() == [0.1]
+    selected = select_evaluations(checkpoints).set_index("spectral_model")
+    assert selected["selected_lr"].to_dict() == {
+        "symmetric": 0.1, "shifted-gram": 0.01
+    }
 
 
 def test_summary_uses_the_checkpoint_grid_in_the_raw_results():

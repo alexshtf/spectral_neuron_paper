@@ -141,6 +141,20 @@ notebook defaults use `local-runs/`. Retained artifacts are tracked there;
 additional local outputs are ignored by Git. If Make's `OUT_DIR` is overridden,
 set the notebook's result path too.
 
+Scalar-shifted Gram is available for dense unconstrained feature coefficients
+with `KthEigvalMonotone(..., unconstrained="shifted-gram")`. A0 stays freely
+symmetric; monotone features retain unshifted Gram factors. Direct symmetric
+coefficients remain available with `unconstrained="symmetric"` (the default).
+The initial represented pencil is unchanged: for A_i = a_i I + E_i, set
+c_i = a_i - beta and L_i = chol(beta I + E_i), with beta = num_features**-0.5.
+The existing perturbation bound guarantees a positive residual margin.
+
+The bivariate-both profiles compare direct symmetric, scalar-shifted Gram, and
+monotone Gram. The shifted arm has one extra scalar per unconstrained feature;
+all arms use Adam without decay and select learning rates separately. Results
+identify the new arm as `spectral_model="shifted-gram"`. New full results are
+needed to execute the updated comparison notebook.
+
 ## Real-data experiments
 
 Set the two source paths before using the commands below:

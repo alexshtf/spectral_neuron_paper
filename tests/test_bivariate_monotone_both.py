@@ -26,7 +26,7 @@ def test_profile_fits_both_monotone_features_and_reports_progress(monkeypatch):
 
     def record(*args, **kwargs):
         model = make_model(*args, **kwargs)
-        constructed.append((model.num_features, model.n_monotone))
+        constructed.append((model.num_features, model.n_monotone, model.unconstrained))
         return model
 
     monkeypatch.setattr(synthetic, "make_model", record)
@@ -37,16 +37,18 @@ def test_profile_fits_both_monotone_features_and_reports_progress(monkeypatch):
     )
 
     synthetic.validate_raw(raw, profile)
-    assert sorted(constructed) == [(2, 0), (2, 0), (2, 2), (2, 2)]
-    assert set(raw["spectral_model"]) == {"symmetric", "triangular-gram"}
+    assert sorted(constructed) == sorted([
+        (2, 0, "symmetric"), (2, 0, "shifted-gram"), (2, 2, "symmetric")
+    ] * 2)
+    assert set(raw["spectral_model"]) == {"symmetric", "shifted-gram", "triangular-gram"}
     assert set(raw["target_kind"]) == {"monotone-both"}
     assert set(zip(raw["model"], raw["n_monotone"])) == {
         ("unconstrained", 0), ("monotone", 2)
     }
     summary = synthetic.summarize_results(raw)
-    assert len(summary) == 8  # Two arms, two noise levels, two budgets.
+    assert len(summary) == 12  # Three arms, two noise levels, two budgets.
     assert summary["n"].eq(1).all()
-    assert "4/4" in progress.getvalue()
+    assert "6/6" in progress.getvalue()
 
 
 def test_parallel_cli_matches_serial_profile(tmp_path, monkeypatch):

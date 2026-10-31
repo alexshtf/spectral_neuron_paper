@@ -13,6 +13,7 @@ from ._common import (
 )
 
 SCALING_COLUMNS = {
+    "spectral_model",
     "target_kind",
     "complexity",
     "noise_std",
@@ -27,6 +28,7 @@ SCALING_COLUMNS = {
 MODEL_LINESTYLES = {
     "unconstrained": "-",
     "monotone": "--",
+    "shifted-gram": ":",
 }
 SYNTHETIC_TRAIN_SIZE_LABEL = "training-sample budget"
 
@@ -268,6 +270,9 @@ def _plot_noise_subfigures(
 def plot_general_scaling(summary: pd.DataFrame) -> Figure:
     _check_scaling_columns(summary)
     _check_target_kind(summary, "general")
+    summary = summary.assign(model=summary["spectral_model"].replace(
+        {"symmetric": "unconstrained", "triangular-gram": "monotone"}
+    ))
     if len(_noise_stds(summary)) > 1:
         return _plot_noise_subfigures(
             summary,
@@ -284,6 +289,9 @@ def plot_monotone_scaling(summary: pd.DataFrame) -> Figure:
         raise ValueError(
             "monotone scaling expects unconstrained and monotone models"
         )
+    summary = summary.assign(model=summary["spectral_model"].replace(
+        {"symmetric": "unconstrained", "triangular-gram": "monotone"}
+    ))
     if len(_noise_stds(summary)) > 1:
         return _plot_noise_subfigures(
             summary,

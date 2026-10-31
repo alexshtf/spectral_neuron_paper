@@ -17,6 +17,7 @@ def _row(
     noise_std: float = 0.0,
 ) -> dict:
     return {
+        "spectral_model": {"unconstrained": "symmetric", "monotone": "triangular-gram"}.get(model, model),
         "target_kind": target_kind,
         "complexity": complexity,
         "noise_std": noise_std,
@@ -44,6 +45,10 @@ def test_plot_monotone_scaling_pairs_models_by_dimension(target_kind):
         ]
     )
 
+    shifted = summary.loc[summary["model"] == "unconstrained"].assign(
+        spectral_model="shifted-gram"
+    )
+    summary = pd.concat([summary, shifted], ignore_index=True)
     fig = plot_monotone_scaling(summary)
     axes = [ax for ax in fig.axes if ax.get_visible()]
 
@@ -55,15 +60,17 @@ def test_plot_monotone_scaling_pairs_models_by_dimension(target_kind):
         "complexity=10, dim=5",
     }
     assert all(
-        {line.get_label() for line in ax.lines} == {"unconstrained", "monotone"}
+        {line.get_label() for line in ax.lines} == {"unconstrained", "monotone", "shifted-gram"}
         for ax in axes
     )
     assert {
         line.get_label(): line.get_linestyle() for line in axes[0].lines
-    } == {"unconstrained": "-", "monotone": "--"}
+    } == {"unconstrained": "-", "monotone": "--", "shifted-gram": ":"}
     assert len(fig.legends) == 1
     assert all(ax.get_legend() is None for ax in axes)
     assert all(ax.get_xlabel() == "training-sample budget" for ax in axes)
+
+    assert all(len(line.get_xdata()) == 2 for ax in axes for line in ax.lines)
 
 
 def test_plot_general_scaling_styles_models_and_dimensions():

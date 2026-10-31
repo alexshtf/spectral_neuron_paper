@@ -17,6 +17,7 @@ from paper.experiments.results import (
 from paper.experiments.runner import run_many
 from paper.models import (
     ModelSpec,
+    UnconstrainedParametrization,
     make_model,
     make_seeded_model,
 )
@@ -62,11 +63,14 @@ CURVE_COLUMNS = [
 ]
 
 
-FITS: tuple[tuple[TargetKind, int], ...] = (
-    ("general", 0),
-    ("monotone", 0),
-    ("monotone", 1),
-)
+@dataclass(frozen=True)
+class FitSpec:
+    target_kind: TargetKind
+    n_monotone: int
+    unconstrained: UnconstrainedParametrization = "symmetric"
+
+
+FITS = (FitSpec("general", 0), FitSpec("monotone", 0), FitSpec("monotone", 1))
 
 _DEFAULT_BATCH_SIZE = 32
 
@@ -81,7 +85,7 @@ class Profile:
     train_sizes: tuple[int, ...]
     batch_size: int = _DEFAULT_BATCH_SIZE
     noise_stds: tuple[float, ...] = (0.0,)
-    fits: tuple[tuple[TargetKind, int], ...] = FITS
+    fits: tuple[FitSpec, ...] = FITS
 
 
 def _train_sizes(*steps: int) -> tuple[int, ...]:
@@ -150,7 +154,7 @@ class RunGrid:
             dim,
             complexity,
             target_seed,
-            (target_kind, n_monotone),
+            fit,
             noise_std,
             lr,
             init_seed,
@@ -164,9 +168,9 @@ class RunGrid:
             self.profile.init_seeds,
         ):
             yield RunConfig(
-                target_spec=TargetSpec(target_kind, complexity, target_seed),
+                target_spec=TargetSpec(fit.target_kind, complexity, target_seed),
                 noise_std=noise_std,
-                model_spec=ModelSpec(dim, n_monotone=n_monotone),
+                model_spec=ModelSpec(dim, n_monotone=fit.n_monotone, unconstrained=fit.unconstrained),
                 lr=lr,
                 init_seed=init_seed,
             )
