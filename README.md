@@ -96,6 +96,11 @@ The univariate and bivariate experiments compare unconstrained and
 shape-constrained spectral models on randomly generated target functions. The
 test inputs are fixed grids and the test targets are noiseless.
 
+Each synthetic fit prepares its training samples in memory and evaluates the
+target once, then trains on minibatch slices. This avoids repeating spline-call
+and tensor-conversion overhead at every step while preserving the seeded input
+and noise sequence. Memory usage grows with the fit's training-sample budget.
+
 `bivariate_monotone_both` compares unconstrained (`n_monotone=0`) and fully
 monotone (`n_monotone=2`) spectral neurons on targets increasing in both inputs.
 Gram learns raw lower-triangular entries of L and forms `A = L @ L.T`, with

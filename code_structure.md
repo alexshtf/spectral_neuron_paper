@@ -45,8 +45,11 @@ same small interface without sharing an artificial inheritance hierarchy.
 Tasks own sampling, data access, and NumPy-to-Torch conversion. Models and
 training code operate only on tensors.
 
-For synthetic data, `SyntheticTask` generates reproducible uniform training
-samples. The univariate test set is linearly spaced; the bivariate test set is
+For synthetic data, `SyntheticTask` prepares the requested training budget in
+memory, evaluating the target and converting to tensors once before yielding
+minibatch slices. Input and noise draws remain interleaved per minibatch to
+preserve the seeded sample sequence. The univariate test set is linearly spaced;
+the bivariate test set is
 a tensor-product grid. Test labels are exact target values without training
 noise.
 

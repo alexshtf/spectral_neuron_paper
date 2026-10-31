@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 import torch
 
-from paper.targets import TargetSpec, make_bivariate_target
+from paper.targets import TargetSpec, make_bivariate_target, make_target
 from paper.tasks import make_bivariate_task, make_univariate_task
 
 
@@ -27,6 +27,40 @@ def test_training_inputs_match_across_noise_levels():
         (x_noiseless,), _ = next(noiseless)
         (x_noisy,), _ = next(noisy)
         torch.testing.assert_close(x_noiseless, x_noisy)
+
+
+@pytest.mark.parametrize("noise_std", [0.0, 0.1])
+@pytest.mark.parametrize(
+    ("make_task", "make_function", "kind"),
+    [
+        (make_univariate_task, make_target, "general"),
+        (make_univariate_task, make_target, "monotone"),
+        (make_bivariate_task, make_bivariate_target, "general"),
+        (make_bivariate_task, make_bivariate_target, "monotone"),
+        (make_bivariate_task, make_bivariate_target, "monotone-both"),
+    ],
+)
+def test_prepared_training_data_matches_seeded_minibatch_stream(
+    make_task, make_function, kind, noise_std
+):
+    target = make_function(TargetSpec(kind, complexity=5, seed=2))
+    task = make_task(
+        target, lower=-4, upper=4, batch_size=4, val_size=3, test_size=9,
+        validation_seed=2, train_seed=3, noise_std=noise_std,
+    )
+    # A partial final batch exercises the same RNG sequence and output slices.
+    batches = list(task.train_batches(11))
+    rng = np.random.default_rng(3)
+    assert [len(y) for _, y in batches] == [4, 4, 3]
+    for (x,), y in batches:
+        expected_x = rng.uniform(-4, 4, size=(len(y), task.input_dim))
+        expected_y = target(expected_x) + rng.normal(0, noise_std, size=len(y))
+        torch.testing.assert_close(
+            x, torch.as_tensor(expected_x, dtype=x.dtype), rtol=0, atol=0
+        )
+        torch.testing.assert_close(
+            y, torch.as_tensor(expected_y, dtype=y.dtype), rtol=0, atol=0
+        )
 
 
 def test_bivariate_task_uses_a_square_tensor_product_test_grid():

@@ -38,16 +38,26 @@ class SyntheticTask:
 
     def train_batches(self, max_examples: int) -> Iterator[Batch]:
         rng = np.random.default_rng(self.train_seed)
+        x_np = np.empty((max_examples, self.input_dim))
+        noise = np.empty(max_examples)
+        # Preserve the interleaved input/noise draws of the minibatch stream.
         for batch_start in range(0, max_examples, self.batch_size):
             size = min(self.batch_size, max_examples - batch_start)
-            x_np = rng.uniform(
+            batch = slice(batch_start, batch_start + size)
+            x_np[batch] = rng.uniform(
                 self.lower,
                 self.upper,
                 size=(size, self.input_dim),
             )
-            y_np = np.asarray(self.target(x_np), dtype=float)
-            y_np = y_np + rng.normal(0.0, self.noise_std, size=y_np.shape)
-            yield ((_to_x_tensor(x_np),), _to_y_tensor(y_np))
+            noise[batch] = rng.normal(0.0, self.noise_std, size=size)
+
+        # Evaluate the spline and convert to tensors once for the whole fit.
+        x = _to_x_tensor(x_np)
+        y = _to_y_tensor(np.asarray(self.target(x_np)).reshape(-1) + noise)
+        del x_np, noise
+        for batch_start in range(0, max_examples, self.batch_size):
+            batch = slice(batch_start, batch_start + self.batch_size)
+            yield ((x[batch],), y[batch])
 
     def val_batches(self) -> Iterator[Batch]:
         yield ((self.x_val,), self.y_val)
