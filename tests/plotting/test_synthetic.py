@@ -30,84 +30,40 @@ def _row(
     }
 
 
-@pytest.mark.parametrize("target_kind", ["monotone", "monotone-both"])
-def test_plot_monotone_scaling_pairs_models_by_dimension(target_kind):
-    summary = pd.DataFrame(
-        [
-            _row(
-                complexity=complexity, dim=dim, model=model, train_size=train_size,
-                target_kind=target_kind,
-            )
-            for complexity in (5, 10)
-            for dim in (3, 5)
-            for model in ("unconstrained", "monotone")
-            for train_size in (32, 64)
-        ]
-    )
-
-    shifted = summary.loc[summary["model"] == "unconstrained"].assign(
-        spectral_model="shifted-gram"
-    )
-    summary = pd.concat([summary, shifted], ignore_index=True)
-    fig = plot_monotone_scaling(summary)
+@pytest.mark.parametrize("target_kind", ["general", "monotone", "monotone-both"])
+def test_scaling_plots_compare_symmetric_and_gram_without_merging_curves(target_kind):
+    variants = {
+        "symmetric": ("Symmetric", "-"),
+    }
+    if target_kind != "general":
+        variants["triangular-gram"] = ("PSD Gram", "--")
+    summary = pd.DataFrame([
+        _row(complexity=complexity, dim=dim,
+             model="monotone" if "triangular-gram" in variant else "unconstrained",
+             train_size=budget, target_kind=target_kind)
+        | {"spectral_model": variant, "median_test_rmse": (index + 1) / budget}
+        for complexity in (5, 10)
+        for dim in (3, 5)
+        for index, variant in enumerate(variants)
+        for budget in (32, 64)
+    ])
+    plotter = plot_general_scaling if target_kind == "general" else plot_monotone_scaling
+    fig = plotter(summary)
     axes = [ax for ax in fig.axes if ax.get_visible()]
-
     assert len(axes) == 4
     assert {ax.get_title() for ax in axes} == {
-        "complexity=5, dim=3",
-        "complexity=5, dim=5",
-        "complexity=10, dim=3",
-        "complexity=10, dim=5",
+        "complexity=5, dim=3", "complexity=5, dim=5",
+        "complexity=10, dim=3", "complexity=10, dim=5",
     }
-    assert all(
-        {line.get_label() for line in ax.lines} == {"unconstrained", "monotone", "shifted-gram"}
-        for ax in axes
-    )
-    assert {
-        line.get_label(): line.get_linestyle() for line in axes[0].lines
-    } == {"unconstrained": "-", "monotone": "--", "shifted-gram": ":"}
+    for ax in axes:
+        lines = {line.get_label(): line for line in ax.lines}
+        assert {label: line.get_linestyle() for label, line in lines.items()} == dict(variants.values())
+        for index, (label, _) in enumerate(variants.values()):
+            assert lines[label].get_xdata().tolist() == [32, 64]
+            assert lines[label].get_ydata().tolist() == [(index + 1) / 32, (index + 1) / 64]
     assert len(fig.legends) == 1
     assert all(ax.get_legend() is None for ax in axes)
     assert all(ax.get_xlabel() == "training-sample budget" for ax in axes)
-
-    assert all(len(line.get_xdata()) == 2 for ax in axes for line in ax.lines)
-
-
-def test_plot_general_scaling_styles_models_and_dimensions():
-    summary = pd.DataFrame(
-        [
-            _row(
-                complexity=5,
-                dim=dim,
-                model=model,
-                train_size=train_size,
-                target_kind="general",
-            )
-            for dim in (5, 9)
-            for model in ("unconstrained", "monotone")
-            for train_size in (32, 64)
-        ]
-    )
-
-    fig = plot_general_scaling(summary)
-    lines = {line.get_label(): line for line in fig.axes[0].lines}
-
-    assert (
-        lines["dim=5, unconstrained"].get_color()
-        == lines["dim=5, monotone"].get_color()
-    )
-    assert (
-        lines["dim=9, unconstrained"].get_color()
-        == lines["dim=9, monotone"].get_color()
-    )
-    assert (
-        lines["dim=5, unconstrained"].get_color()
-        != lines["dim=9, unconstrained"].get_color()
-    )
-    assert lines["dim=5, unconstrained"].get_linestyle() == "-"
-    assert lines["dim=5, monotone"].get_linestyle() == "--"
-    assert len(fig.legends) == 1
-    assert all(ax.get_legend() is None for ax in fig.axes)
 
 
 @pytest.mark.parametrize(
@@ -150,7 +106,7 @@ def test_monotone_scaling_requires_the_intended_model_pair():
         ]
     )
 
-    with pytest.raises(ValueError, match="unconstrained and monotone"):
+    with pytest.raises(ValueError, match="unknown spectral models"):
         plot_monotone_scaling(summary)
 
 
@@ -185,7 +141,7 @@ def test_monotone_scaling_rejects_mixed_target_families():
             ("unconstrained", "monotone"),
             4,
         ),
-        (plot_general_scaling, "general", ("unconstrained",), 2),
+        (plot_general_scaling, "general", ("unconstrained",), 4),
     ],
 )
 def test_scaling_plots_separate_noise_levels(

@@ -23,8 +23,8 @@ an unconstrained spectral neuron with weighted sparse feature IDs and sparse
 gradients. Both classes share the same initialization rule for preserving the
 eigenvalue gap and preventing simultaneous diagonalization.
 
-Results identify the coefficients with `spectral_model`: `symmetric` or
-`triangular-gram`, together with `n_monotone`. HIGGS and Criteo use `symmetric`.
+Results identify the coefficients with `spectral_model`: `symmetric`
+or `triangular-gram`, together with `n_monotone`. HIGGS and Criteo use `symmetric`.
 Rerun HIGGS scaling before its robustness analysis: old scaling results are
 incompatible with the new model's initialization and tuning.
 
@@ -62,14 +62,14 @@ see [Code structure](code_structure.md).
 
 ## Running experiments with Make
 
-The Makefile provides `univariate`, `bivariate`, `bivariate-monotone-both`, `higgs-scaling`,
+The Makefile provides `univariate`, `bivariate`, `bivariate-both`, `higgs-scaling`,
 `criteo-scaling`, and `higgs-robustness` targets. Edit the defaults at the top
 of the Makefile, or override them through the environment or command line:
 
 ```bash
 make univariate WORKERS=8
 WORKERS=8 PROFILE=sanity OUT_DIR=local-runs/check make bivariate
-make bivariate-monotone-both PROFILE=sanity WORKERS=8
+make bivariate-both PROFILE=sanity WORKERS=8
 
 make higgs-scaling HIGGS=/path/to/higgs.csv.zstd WORKERS=8
 make criteo-scaling CRITEO=/path/to/train.txt.zstd WORKERS=8
@@ -107,8 +107,8 @@ and noise sequence. Memory usage grows with the fit's training-sample budget.
 `bivariate_monotone_both` compares unconstrained (`n_monotone=0`) and fully
 monotone (`n_monotone=2`) spectral neurons on targets increasing in both inputs.
 Gram learns raw lower-triangular entries of L and forms `A = L @ L.T`, with
-Cholesky used only for initialization. Parameter counts match the unconstrained
-model; Adam uses no weight decay, and each arm selects its own learning rate.
+Cholesky used only for initialization. Its parameter count matches the direct
+symmetric baseline; Adam uses no weight decay, and each arm selects its own learning rate.
 The targets are tensor-product cubic B-splines with ordered coefficient grids;
 mixed interactions may have either sign. Complexity is the number of B-spline
 coefficients per axis (5, 9, or 13), with degree fixed at three. The original
@@ -149,19 +149,28 @@ notebook defaults use `local-runs/`. Retained artifacts are tracked there;
 additional local outputs are ignored by Git. If Make's `OUT_DIR` is overridden,
 set the notebook's result path too.
 
-Scalar-shifted Gram is available for dense unconstrained feature coefficients
-with `KthEigvalMonotone(..., unconstrained="shifted-gram")`. A0 stays freely
-symmetric; monotone features retain unshifted Gram factors. Direct symmetric
-coefficients remain available with `unconstrained="symmetric"` (the default).
-The initial represented pencil is unchanged: for A_i = a_i I + E_i, set
-c_i = a_i - beta and L_i = chol(beta I + E_i), with beta = num_features**-0.5.
-The existing perturbation bound guarantees a positive residual margin.
+Synthetic experiments use freely symmetric A0 and unconstrained coefficients,
+and A = L L^T for the last `n_monotone` coefficients. L stores raw lower-triangular
+entries, including an unconstrained diagonal. Both representations use d(d+1)/2
+parameters per coefficient. There is no parametrization selector.
 
-The bivariate-both profiles compare direct symmetric, scalar-shifted Gram, and
-monotone Gram. The shifted arm has one extra scalar per unconstrained feature;
-all arms use Adam without decay and select learning rates separately. Results
-identify the new arm as `spectral_model="shifted-gram"`. New full results are
-needed to execute the updated comparison notebook.
+Initialization constructs Ai = ai I + Ei with dense, noncommuting perturbations
+and a controlled selected eigenvalue gap. Monotone features have positive centers
+and are encoded with L = chol(Ai); other coefficients stay directly symmetric.
+Changing `n_monotone` changes the initial affine slopes, while the initial
+nonlinear component and eigenvalue gaps match for a fixed seed. Adam uses no
+weight decay; learning rates and checkpoints are selected using validation.
+
+`make univariate` and `make bivariate` each run three fits per grid point:
+unconstrained models on general and monotone targets, and a model enforcing
+monotonicity on the monotone targets. `make bivariate-both` runs two fits:
+fully unconstrained and monotone in both features. Profiles, worker parallelism,
+and progress reporting apply to each complete grid.
+
+`make bivariate-both` invokes `bivariate_monotone_both` and writes
+`local-runs/bivariate_monotone_both_<profile>.csv.zst`. The notebooks validate
+the current grid before plotting. Completed parametrization comparisons are
+preserved as historical artifacts under `local-runs/archive/` and `plots/`.
 
 ## Real-data experiments
 

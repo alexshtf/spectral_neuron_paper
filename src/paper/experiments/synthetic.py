@@ -15,12 +15,7 @@ from paper.experiments.results import (
     write_csv,
 )
 from paper.experiments.runner import run_many
-from paper.models import (
-    ModelSpec,
-    UnconstrainedParametrization,
-    make_model,
-    make_seeded_model,
-)
+from paper.models import ModelSpec, make_model, make_seeded_model
 from paper.targets import ArrayTarget, TargetKind, TargetSpec
 from paper.tasks import SyntheticTask
 from paper.training import REGRESSION_OBJECTIVE, fit_and_evaluate
@@ -67,7 +62,6 @@ CURVE_COLUMNS = [
 class FitSpec:
     target_kind: TargetKind
     n_monotone: int
-    unconstrained: UnconstrainedParametrization = "symmetric"
 
 
 FITS = (FitSpec("general", 0), FitSpec("monotone", 0), FitSpec("monotone", 1))
@@ -92,10 +86,13 @@ def _train_sizes(*steps: int) -> tuple[int, ...]:
     return tuple(_DEFAULT_BATCH_SIZE * step for step in steps)
 
 
-def standard_profiles(complexities: tuple[int, ...]) -> dict[str, Profile]:
+def standard_profiles(
+    complexities: tuple[int, ...], *, fits: tuple[FitSpec, ...] = FITS
+) -> dict[str, Profile]:
     """Return the shared synthetic experiment profiles for one target family."""
     return {
         "sanity": Profile(
+            fits=fits,
             complexities=complexities[:1],
             target_seeds=range(2),
             init_seeds=range(1),
@@ -104,6 +101,7 @@ def standard_profiles(complexities: tuple[int, ...]) -> dict[str, Profile]:
             train_sizes=_train_sizes(1, 2, 5, 10, 30),
         ),
         "small": Profile(
+            fits=fits,
             complexities=complexities,
             target_seeds=range(8),
             init_seeds=range(2),
@@ -112,6 +110,7 @@ def standard_profiles(complexities: tuple[int, ...]) -> dict[str, Profile]:
             train_sizes=_train_sizes(1, 2, 5, 10, 20, 50, 100, 200),
         ),
         "full": Profile(
+            fits=fits,
             complexities=complexities,
             target_seeds=range(32),
             init_seeds=range(3),
@@ -170,7 +169,7 @@ class RunGrid:
             yield RunConfig(
                 target_spec=TargetSpec(fit.target_kind, complexity, target_seed),
                 noise_std=noise_std,
-                model_spec=ModelSpec(dim, n_monotone=fit.n_monotone, unconstrained=fit.unconstrained),
+                model_spec=ModelSpec(dim, n_monotone=fit.n_monotone),
                 lr=lr,
                 init_seed=init_seed,
             )
@@ -428,5 +427,12 @@ def run_cli(
 
     profile = profiles[args.profile]
     out = args.out or default_raw_path(experiment_name, args.profile)
+    if not args.quiet:
+        print(f"{experiment_name}: {len(RunGrid(profile)):,} fits → {out}")
+        for fit in profile.fits:
+            model = ModelSpec(
+                profile.dims[0], n_monotone=fit.n_monotone
+            )
+            print(f"  {fit.target_kind}, n_monotone={fit.n_monotone}: {model.spectral_model}")
     raw = run_profile(profile, workers=args.workers, progress=not args.quiet)
     write_csv(raw, out)

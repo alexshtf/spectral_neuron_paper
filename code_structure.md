@@ -154,19 +154,28 @@ arms. HIGGS and Criteo use `symmetric`; HIGGS robustness
 validates it when selecting learning rates from scaling results. The CLI and notebook default paths now
 use `local-runs/`, matching Make's default output directory.
 
-Scalar-shifted Gram is available for dense unconstrained feature coefficients
-with `KthEigvalMonotone(..., unconstrained="shifted-gram")`. A0 stays freely
-symmetric; monotone features retain unshifted Gram factors. Direct symmetric
-coefficients remain available with `unconstrained="symmetric"` (the default).
-The initial represented pencil is unchanged: for A_i = a_i I + E_i, set
-c_i = a_i - beta and L_i = chol(beta I + E_i), with beta = num_features**-0.5.
-The existing perturbation bound guarantees a positive residual margin.
+Synthetic experiments use freely symmetric A0 and unconstrained coefficients,
+and A = L L^T for the last `n_monotone` coefficients. L stores raw lower-triangular
+entries, including an unconstrained diagonal. Both representations use d(d+1)/2
+parameters per coefficient. There is no parametrization selector.
 
-The bivariate-both profiles compare direct symmetric, scalar-shifted Gram, and
-monotone Gram. The shifted arm has one extra scalar per unconstrained feature;
-all arms use Adam without decay and select learning rates separately. Results
-identify the new arm as `spectral_model="shifted-gram"`. New full results are
-needed to execute the updated comparison notebook.
+Initialization constructs Ai = ai I + Ei with dense, noncommuting perturbations
+and a controlled selected eigenvalue gap. Monotone features have positive centers
+and are encoded with L = chol(Ai); other coefficients stay directly symmetric.
+Changing `n_monotone` changes the initial affine slopes, while the initial
+nonlinear component and eigenvalue gaps match for a fixed seed. Adam uses no
+weight decay; learning rates and checkpoints are selected using validation.
+
+`make univariate` and `make bivariate` each run three fits per grid point:
+unconstrained models on general and monotone targets, and a model enforcing
+monotonicity on the monotone targets. `make bivariate-both` runs two fits:
+fully unconstrained and monotone in both features. Profiles, worker parallelism,
+and progress reporting apply to each complete grid.
+
+`make bivariate-both` invokes `bivariate_monotone_both` and writes
+`local-runs/bivariate_monotone_both_<profile>.csv.zst`. The notebooks validate
+the current grid before plotting. Completed parametrization comparisons are
+preserved as historical artifacts under `local-runs/archive/` and `plots/`.
 
 ## 2. FitStream-native training
 

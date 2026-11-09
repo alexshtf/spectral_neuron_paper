@@ -1,16 +1,11 @@
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from typing import cast
 
 import matplotlib.pyplot as plt
 import pandas as pd
 from matplotlib.figure import Figure, SubFigure
 
-from ._common import (
-    FigureContainer,
-    _grid_shape,
-    _subplot_grid,
-    _subplot_matrix,
-)
+from ._common import FigureContainer, _subplot_matrix
 
 SCALING_COLUMNS = {
     "spectral_model",
@@ -25,36 +20,12 @@ SCALING_COLUMNS = {
     "q75_test_rmse",
 }
 
-MODEL_LINESTYLES = {
-    "unconstrained": "-",
-    "monotone": "--",
-    "shifted-gram": ":",
+# Compare free symmetric coefficients with a PSD Gram monotone tail.
+CURVE_STYLES = {
+    "symmetric": ("Symmetric", "#1f77b4", "-"),
+    "triangular-gram": ("PSD Gram", "#444444", "--"),
 }
 SYNTHETIC_TRAIN_SIZE_LABEL = "training-sample budget"
-
-
-def _scaling_dim_colors(dims: list[int]) -> dict[int, str]:
-    color_cycle = plt.rcParams["axes.prop_cycle"].by_key()["color"]
-    return {dim: color_cycle[i % len(color_cycle)] for i, dim in enumerate(dims)}
-
-
-def _scaling_model_linestyles(models: list[str]) -> dict[str, str]:
-    fallback_styles = ("-", "--", ":", "-.")
-    return {
-        model: MODEL_LINESTYLES.get(model, fallback_styles[i % len(fallback_styles)])
-        for i, model in enumerate(models)
-    }
-
-
-def _ordered_models(models: Iterable[str]) -> list[str]:
-    model_set = set(models)
-    preferred = [model for model in MODEL_LINESTYLES if model in model_set]
-    remaining = sorted(model for model in model_set if model not in MODEL_LINESTYLES)
-    return preferred + remaining
-
-
-def _scaling_label(model: str, dim: int) -> str:
-    return f"dim={dim}, {model}"
 
 
 def _plot_curve(
@@ -107,7 +78,7 @@ def _add_shared_legend(fig, axes, *, borderaxespad: float = 0.5) -> None:
             handles,
             labels,
             loc="outside upper center",
-            ncols=len(labels),
+            ncols=min(4, len(labels)),
             frameon=False,
             borderaxespad=borderaxespad,
         )
@@ -117,6 +88,9 @@ def _check_scaling_columns(summary: pd.DataFrame) -> None:
     missing = SCALING_COLUMNS.difference(summary.columns)
     if missing:
         raise ValueError(f"summary is missing columns: {sorted(missing)}")
+    unknown = set(summary["spectral_model"]) - CURVE_STYLES.keys()
+    if unknown:
+        raise ValueError(f"unknown spectral models: {sorted(unknown)}")
 
 
 def _check_target_kind(summary: pd.DataFrame, *expected: str) -> None:
@@ -139,11 +113,6 @@ def _noise_title(noise_std: float) -> str:
     return f"Noisy training (σ = {noise_std:g})"
 
 
-def _grid_figure_size(summary: pd.DataFrame) -> tuple[float, float]:
-    n_rows, n_cols = _grid_shape(summary["complexity"].nunique())
-    return 4.5 * n_cols, 3.5 * n_rows
-
-
 def _comparison_figure_size(summary: pd.DataFrame) -> tuple[float, float]:
     return (
         4.0 * summary["dim"].nunique(),
@@ -151,58 +120,12 @@ def _comparison_figure_size(summary: pd.DataFrame) -> tuple[float, float]:
     )
 
 
-def _plot_scaling_grid(
-    summary: pd.DataFrame, *, container: FigureContainer | None = None
-) -> FigureContainer:
-    complexities = sorted(summary["complexity"].unique())
-    dims = sorted(summary["dim"].unique())
-    models = _ordered_models(summary["model"].unique())
-    dim_colors = _scaling_dim_colors(dims)
-    model_linestyles = _scaling_model_linestyles(models)
-    fig, axes = _subplot_grid(
-        len(complexities),
-        cell_width=4.5,
-        cell_height=3.5,
-        container=container,
-    )
-
-    for complexity, ax in zip(complexities, axes):
-        sub = summary.loc[summary["complexity"] == complexity]
-        for dim in dims:
-            for model in models:
-                group = sub.loc[(sub["dim"] == dim) & (sub["model"] == model)]
-                if group.empty:
-                    continue
-
-                color = dim_colors[dim]
-                linestyle = model_linestyles[model]
-                label = _scaling_label(model, dim)
-                _plot_curve(
-                    ax,
-                    group,
-                    label=label,
-                    color=color,
-                    linestyle=linestyle,
-                )
-        ax.set_title(f"complexity={complexity}")
-        _finish_scaling_axis(ax, sub)
-
-    _add_shared_legend(
-        fig,
-        axes,
-        borderaxespad=2 if isinstance(fig, SubFigure) else 0.5,
-    )
-
-    return fig
-
-
-def _plot_monotone_comparison(
+def _plot_comparison(
     summary: pd.DataFrame,
     *,
     container: FigureContainer | None = None,
 ) -> FigureContainer:
-    models = _ordered_models(summary["model"].unique())
-    styles = _scaling_model_linestyles(models)
+    models = [name for name in CURVE_STYLES if name in set(summary["spectral_model"])]
     complexities = sorted(summary["complexity"].unique())
     dims = sorted(summary["dim"].unique())
     fig, axs = _subplot_matrix(
@@ -224,13 +147,15 @@ def _plot_monotone_comparison(
                 continue
 
             for model in models:
-                group = sub.loc[sub["model"] == model]
+                group = sub.loc[sub["spectral_model"] == model]
                 if not group.empty:
+                    label, color, linestyle = CURVE_STYLES[model]
                     _plot_curve(
                         ax,
                         group,
-                        label=model,
-                        linestyle=styles[model],
+                        label=label,
+                        color=color,
+                        linestyle=linestyle,
                     )
 
             ax.set_title(f"complexity={complexity}, dim={dim}")
@@ -261,7 +186,7 @@ def _plot_noise_subfigures(
 
     for noise_std, subfigure in zip(noise_stds, subfigures):
         noise_summary = summary.loc[summary["noise_std"] == noise_std]
-        subfigure.suptitle(_noise_title(noise_std), y=1, fontsize="x-large")
+        subfigure.suptitle(_noise_title(noise_std), fontsize="x-large")
         plotter(noise_summary, container=subfigure)
 
     return fig
@@ -270,16 +195,13 @@ def _plot_noise_subfigures(
 def plot_general_scaling(summary: pd.DataFrame) -> Figure:
     _check_scaling_columns(summary)
     _check_target_kind(summary, "general")
-    summary = summary.assign(model=summary["spectral_model"].replace(
-        {"symmetric": "unconstrained", "triangular-gram": "monotone"}
-    ))
     if len(_noise_stds(summary)) > 1:
         return _plot_noise_subfigures(
             summary,
-            _plot_scaling_grid,
-            _grid_figure_size(summary),
+            _plot_comparison,
+            _comparison_figure_size(summary),
         )
-    return cast(Figure, _plot_scaling_grid(summary))
+    return cast(Figure, _plot_comparison(summary))
 
 
 def plot_monotone_scaling(summary: pd.DataFrame) -> Figure:
@@ -289,13 +211,10 @@ def plot_monotone_scaling(summary: pd.DataFrame) -> Figure:
         raise ValueError(
             "monotone scaling expects unconstrained and monotone models"
         )
-    summary = summary.assign(model=summary["spectral_model"].replace(
-        {"symmetric": "unconstrained", "triangular-gram": "monotone"}
-    ))
     if len(_noise_stds(summary)) > 1:
         return _plot_noise_subfigures(
             summary,
-            _plot_monotone_comparison,
+            _plot_comparison,
             _comparison_figure_size(summary),
         )
-    return cast(Figure, _plot_monotone_comparison(summary))
+    return cast(Figure, _plot_comparison(summary))

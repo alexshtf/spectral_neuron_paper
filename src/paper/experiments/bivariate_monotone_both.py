@@ -1,6 +1,5 @@
 """Fit targets monotone in both coordinates with unconstrained and PSD pencils."""
 
-from dataclasses import replace
 from typing import TextIO
 
 import pandas as pd
@@ -10,14 +9,10 @@ from paper.experiments.synthetic import FitSpec, Profile
 from paper.targets import make_bivariate_target
 from paper.tasks import make_bivariate_task
 
-PROFILES = {
-    name: replace(profile, fits=(
-        FitSpec("monotone-both", 0),
-        FitSpec("monotone-both", 0, "shifted-gram"),
-        FitSpec("monotone-both", 2),
-    ))
-    for name, profile in synthetic.standard_profiles((5, 9, 13)).items()
-}
+PROFILES = synthetic.standard_profiles(
+    (5, 9, 13),
+    fits=(FitSpec("monotone-both", 0), FitSpec("monotone-both", 2)),
+)
 
 
 def run_profile(

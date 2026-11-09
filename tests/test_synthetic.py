@@ -1,10 +1,11 @@
+from dataclasses import replace
 from io import StringIO
 from typing import TextIO
 
 import pandas as pd
 import pytest
 
-from paper.experiments.bivariate import run_profile as run_bivariate
+from paper.experiments import bivariate, univariate
 from paper.experiments.synthetic import (
     Profile,
     RunGrid,
@@ -82,8 +83,8 @@ def _row(
     }
 
 
-@pytest.mark.parametrize("runner", [run_univariate, run_bivariate])
-def test_tiny_profile_produces_valid_raw_logs_and_summary(runner, monkeypatch):
+@pytest.mark.parametrize("experiment", [univariate, bivariate])
+def test_cli_profiles_construct_expected_models_and_produce_valid_logs(experiment, monkeypatch, tmp_path):
     from paper.experiments import synthetic
 
     constructed = []
@@ -96,13 +97,17 @@ def test_tiny_profile_produces_valid_raw_logs_and_summary(runner, monkeypatch):
         return model
 
     monkeypatch.setattr(synthetic, "make_model", record)
-    raw = _run_tiny_profile(runner=runner)
-
-    validate_raw(raw, _tiny_profile())
+    profile = replace(_tiny_profile(), fits=experiment.PROFILES["full"].fits)
+    monkeypatch.setattr(experiment, "PROFILES", {"tiny": profile})
+    output = tmp_path / "results.csv.zst"
+    experiment.main(["--profile", "tiny", "--quiet", "--out", str(output)])
+    raw = pd.read_csv(output)
+    validate_raw(raw, profile)
 
     assert not summarize_results(raw).empty
     assert sorted(constructed) == [0, 0, 1]
-    assert set(raw.loc[raw["n_monotone"] > 0, "spectral_model"]) == {"triangular-gram"}
+    assert set(raw.spectral_model) == {"symmetric", "triangular-gram"}
+    assert raw.groupby(["target_kind", "spectral_model"]).size().eq(2).all()
     assert raw["n_monotone"].eq(raw["model"].eq("monotone").astype(int)).all()
 
 
@@ -120,7 +125,7 @@ def test_run_grid_declares_the_scientific_fit_pairs():
     assert {
         (config.target_spec.kind, config.model_spec.kind) for config in configs
     } == _EXPECTED_FIT_PAIRS
-    assert len(configs) == len(grid) == len(_EXPECTED_FIT_PAIRS)
+    assert len(configs) == len(grid) == 3
 
 
 def test_profile_reports_progress():
@@ -181,14 +186,14 @@ def test_learning_rate_selection_is_per_representation_and_uses_validation():
         | {"spectral_model": representation}
         for representation, scores in (
             ("symmetric", ((2.0, 0.1), (1.0, 10.0))),
-            ("shifted-gram", ((1.0, 10.0), (2.0, 0.1))),
+            ("triangular-gram", ((1.0, 10.0), (2.0, 0.1))),
         )
         for lr, (validation, test) in zip((0.01, 0.1), scores)
     ])
 
     selected = select_evaluations(checkpoints).set_index("spectral_model")
     assert selected["selected_lr"].to_dict() == {
-        "symmetric": 0.1, "shifted-gram": 0.01
+        "symmetric": 0.1, "triangular-gram": 0.01,
     }
 
 

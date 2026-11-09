@@ -10,7 +10,7 @@ export MKL_NUM_THREADS ?= 1
 HIGGS ?=
 CRITEO ?=
 
-.PHONY: setup notebook test univariate bivariate bivariate-monotone-both higgs-scaling criteo-scaling higgs-robustness
+.PHONY: setup notebook test univariate bivariate bivariate-both bivariate-monotone-both higgs-scaling criteo-scaling higgs-robustness
 
 # Avoid multiplying worker pools when several targets are requested with -j.
 .NOTPARALLEL:
@@ -23,6 +23,8 @@ notebook:
 
 test:
 	uv run pytest
+
+bivariate-both: bivariate-monotone-both
 
 univariate bivariate bivariate-monotone-both:
 	mkdir -p "$(OUT_DIR)"

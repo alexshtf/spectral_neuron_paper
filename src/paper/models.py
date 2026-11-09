@@ -6,8 +6,6 @@ from typing import Literal
 import torch
 from torch import nn
 
-type UnconstrainedParametrization = Literal["symmetric", "shifted-gram"]
-
 type ModelKind = Literal["unconstrained", "monotone"]
 SPECTRAL_MODEL = "symmetric"
 
@@ -207,13 +205,9 @@ class KthEigvalMonotone(nn.Module):
 
     The last ``n_monotone`` coefficients are A = L L^T, where the learned
     coordinates are the raw lower-triangular entries of L, including its
-    unconstrained diagonal. A0 is always freely symmetric. Preceding coefficients
-    use direct symmetric coordinates or scalar-shifted Gram, c I + L L^T,
-    selected by ``unconstrained``. Only these features have learned shifts.
-    Shifted initialization uses c = mean(diag(A)) - num_features**-0.5,
-    preserving the represented matrices and keeping the Gram factors nonsingular.
-    Cholesky initializes the factors from SPD matrices; training uses matrix
-    multiplication and can reach singular PSD coefficients.
+    unconstrained diagonal. A0 and preceding feature coefficients are freely
+    symmetric. Cholesky initializes the factors from SPD matrices; training
+    uses matrix multiplication and can reach singular PSD coefficients.
 
     Initialization gives A0 a unit gap and dense, noncommuting feature matrices.
     The selected gap stays at least 1/2 on ``|x_i| <= init_radius`` initially;
@@ -231,7 +225,6 @@ class KthEigvalMonotone(nn.Module):
         eig_idx: int | None = None,
         *,
         n_monotone: int,
-        unconstrained: UnconstrainedParametrization = "symmetric",
         init_radius: float = 5.0,
     ) -> None:
         super().__init__()
@@ -241,9 +234,6 @@ class KthEigvalMonotone(nn.Module):
             raise ValueError(
                 f"n_monotone must be an integer in [0, {num_features}]"
             )
-        if unconstrained not in ("symmetric", "shifted-gram"):
-            raise ValueError(f"unknown unconstrained parametrization: {unconstrained}")
-        self.unconstrained = unconstrained
         self.num_features = num_features
         self.n_monotone = n_monotone
         self.dim = dim
@@ -253,12 +243,6 @@ class KthEigvalMonotone(nn.Module):
         self.base_tril = nn.Parameter(torch.empty(num_tril))
         self.feature_tril = nn.Parameter(torch.empty(num_features, num_tril))
         self.tril_emb = TrilEmbed(dim)
-        n_free = num_features - n_monotone
-        self.register_parameter(
-            "feature_shifts",
-            nn.Parameter(torch.empty(n_free))
-            if unconstrained == "shifted-gram" and n_free else None,
-        )
         self.reset_parameters()
 
     @torch.no_grad()
@@ -272,38 +256,18 @@ class KthEigvalMonotone(nn.Module):
             init_radius=self.init_radius,
             n_monotone=self.n_monotone,
         )
-        # First initialize represented matrices, then encode their factors.
-        # beta bounds the perturbation by a comfortable margin: ||Ei|| <= beta/4.
-        split = self.num_features - self.n_monotone
-        start = split if self.feature_shifts is None else 0
-        if start < self.num_features:
-            coordinates = self.feature_tril[start:]
-            positive = self.tril_emb(coordinates)
-            if self.feature_shifts is not None:
-                centers = positive[:split].diagonal(dim1=-2, dim2=-1).mean(-1)
-                self.feature_shifts.copy_(centers - _identity_bound(self.num_features))
-                positive[:split].diagonal(dim1=-2, dim2=-1).sub_(
-                    self.feature_shifts[:, None]
-                )
-            factor = torch.linalg.cholesky(positive)
+        if self.n_monotone:
+            coordinates = self.feature_tril[-self.n_monotone :]
+            factor = torch.linalg.cholesky(self.tril_emb(coordinates))
             i, j = torch.tril_indices(self.dim, self.dim, device=factor.device)
             coordinates.copy_(factor[..., i, j])
 
     def _feature_coordinates(self, dtype: torch.dtype | None = None) -> torch.Tensor:
         coordinates = self.feature_tril.to(dtype=dtype)
-        split = self.num_features - self.n_monotone
-        start = split if self.feature_shifts is None else 0
-        if start < self.num_features:
-            factor = self.tril_emb.lower(coordinates[start:])
-            matrices = factor @ factor.mT
-            if self.feature_shifts is not None:
-                identity = torch.eye(self.dim, dtype=matrices.dtype, device=matrices.device)
-                shifts = torch.cat((
-                    self.feature_shifts.to(dtype=dtype),
-                    coordinates.new_zeros(self.n_monotone),
-                ))
-                matrices = matrices + shifts[:, None, None] * identity
-            coordinates = torch.cat((coordinates[:start], self.tril_emb.pack(matrices)))
+        if self.n_monotone:
+            factor = self.tril_emb.lower(coordinates[-self.n_monotone :])
+            positive = self.tril_emb.pack(factor @ factor.mT)
+            coordinates = torch.cat((coordinates[: -self.n_monotone], positive))
         return coordinates
 
     def coefficient_matrices(
@@ -384,12 +348,9 @@ class ModelSpec:
     dim: int
     n_monotone: int = 0
     eig_idx: int | None = None
-    unconstrained: UnconstrainedParametrization = "symmetric"
 
     @property
     def spectral_model(self) -> str:
-        if self.unconstrained == "shifted-gram":
-            return "shifted-gram" if not self.n_monotone else "shifted-gram+triangular-gram"
         return "triangular-gram" if self.n_monotone else "symmetric"
 
     @property
@@ -405,6 +366,5 @@ def make_model(
         spec.dim,
         spec.eig_idx,
         n_monotone=spec.n_monotone,
-        unconstrained=spec.unconstrained,
         init_radius=init_radius,
     )
