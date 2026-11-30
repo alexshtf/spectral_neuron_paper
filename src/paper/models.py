@@ -45,41 +45,33 @@ def _reset_spectral_pencil_(
     init_radius: float,
     n_monotone: int = 0,
 ) -> None:
-    """Initialize A0 with a unit gap and Ai = ci I + Ei in packed coordinates.
+    """Pack a rotated, gapped intercept and diagonal, jittered features.
 
-    Write R = init_radius and b = fan_in**-0.5. TrilEmbed is an isometry,
-    so a coordinate vector's Euclidean norm bounds
-    its matrix's operator norm. We enforce ||Ei||_F <= 1/(4 R fan_in): any
-    fan_in terms with weights in [-R, R] preserve a selected gap of at least
-    1/2. The monotone tail has ci >= b/2 and ||Ei||_F <= b/4, hence is SPD.
+    A diagonal jitter of size at most 1/(4 R fan_in) changes each eigenvalue
+    by at most 1/4 on the radius-R box, after removing the scalar shift.
+    The monotone tail stores the diagonal of its Gram factor.
     """
     if not isfinite(init_radius) or init_radius <= 0:
         raise ValueError("init_radius must be finite and positive")
     i, j = torch.tril_indices(dim, dim, device=base_tril.device)
     diagonal = i == j
-    base_tril.zero_()
-    base_tril[diagonal] = (
-        torch.arange(dim, device=base_tril.device) - eig_idx
-    ).sign().to(base_tril)
-
     bound = _identity_bound(fan_in)
-    if dim > 1:
-        feature_tril.normal_()
-        diagonals = feature_tril[:, diagonal]
-        feature_tril[:, diagonal] = diagonals - diagonals.mean(dim=-1, keepdim=True)
-        # Couple every Ai to A0's selected eigenvector, ensuring [A0, Ai] != 0.
-        neighbor = (eig_idx + 1) % dim
-        coupling = (i == max(eig_idx, neighbor)) & (j == min(eig_idx, neighbor))
-        feature_tril[:, coupling] = 1
-        epsilon = min(bound / 4, 1 / (4 * init_radius * fan_in))
-        norms = torch.linalg.vector_norm(feature_tril, dim=-1, keepdim=True)
-        feature_tril.mul_(epsilon / norms)
-    else:
-        feature_tril.zero_()
-
     centers = feature_tril.new_empty(len(feature_tril)).uniform_(-bound, bound)
-    centers[len(feature_tril) - n_monotone :].uniform_(bound / 2, bound)
-    feature_tril[:, diagonal] += centers[:, None]
+    split = len(centers) - n_monotone
+    # Map [-bound, bound] to [bound/2, bound] using the same seeded draws.
+    centers[split:].mul_(0.25).add_(0.75 * bound)
+    jitter = 1 / (4 * max(5.0, init_radius) * fan_in)
+    entries = feature_tril.new_empty((len(centers), dim)).uniform_(-jitter, jitter)
+    entries.add_(centers[:, None])
+    entries[split:].sqrt_()
+    feature_tril.zero_()
+    feature_tril[:, diagonal] = entries
+
+    q, r = torch.linalg.qr(base_tril.new_empty((dim, dim)).normal_())
+    q = q * torch.where(r.diagonal() < 0, -1, 1)
+    spectrum = (torch.arange(dim, device=q.device) - eig_idx).sign().to(q)
+    base = (q * spectrum) @ q.mT
+    base_tril.copy_(_scale_tril_off_diagonal(base[i, j], diagonal, sqrt(2)))
 
 
 class TrilEmbed(nn.Module):
@@ -87,7 +79,8 @@ class TrilEmbed(nn.Module):
         super().__init__()
         self.dim = dim
 
-        i, j = torch.tril_indices(dim, dim)
+        self.register_buffer("indices", torch.tril_indices(dim, dim), persistent=False)
+        i, j = self.indices
 
         symmetric_indices = torch.empty(dim, dim, dtype=torch.long)
         coordinates = torch.arange(len(i))
@@ -108,14 +101,14 @@ class TrilEmbed(nn.Module):
 
     def lower(self, x: torch.Tensor) -> torch.Tensor:
         """Embed raw lower-triangular entries, without symmetric scaling."""
-        i, j = torch.tril_indices(self.dim, self.dim, device=x.device)
+        i, j = self.indices
         matrix = x.new_zeros(*x.shape[:-1], self.dim, self.dim)
         matrix[..., i, j] = x
         return matrix
 
     def pack(self, matrix: torch.Tensor) -> torch.Tensor:
         """Return isometric coordinates of a symmetric matrix."""
-        i, j = torch.tril_indices(self.dim, self.dim, device=matrix.device)
+        i, j = self.indices
         return _scale_tril_off_diagonal(matrix[..., i, j], self.diagonal, sqrt(2))
 
 
@@ -206,13 +199,12 @@ class KthEigvalMonotone(nn.Module):
     The last ``n_monotone`` coefficients are A = L L^T, where the learned
     coordinates are the raw lower-triangular entries of L, including its
     unconstrained diagonal. A0 and preceding feature coefficients are freely
-    symmetric. Cholesky initializes the factors from SPD matrices; training
-    uses matrix multiplication and can reach singular PSD coefficients.
+    symmetric. Each factor starts diagonal at the entrywise square roots of
+    the positive feature diagonal. Its entire lower triangle is trainable.
 
-    Initialization gives A0 a unit gap and dense, noncommuting feature matrices.
-    The selected gap stays at least 1/2 on ``|x_i| <= init_radius`` initially;
-    see ``_reset_spectral_pencil_``. A0 starts diagonal but is freely symmetric
-    during training. For dim = 1 the model is affine.
+    A0 starts in a random orthogonal basis and each feature starts diagonal.
+    The selected gap stays at least 1/2 on ``|x_i| <= init_radius`` initially.
+    For dim = 1 the model is affine.
 
     Inputs have shape ``(..., num_features)``; outputs preserve the leading
     shape. The selected eigenvalue can be nonsmooth at crossings during training.
@@ -256,11 +248,6 @@ class KthEigvalMonotone(nn.Module):
             init_radius=self.init_radius,
             n_monotone=self.n_monotone,
         )
-        if self.n_monotone:
-            coordinates = self.feature_tril[-self.n_monotone :]
-            factor = torch.linalg.cholesky(self.tril_emb(coordinates))
-            i, j = torch.tril_indices(self.dim, self.dim, device=factor.device)
-            coordinates.copy_(factor[..., i, j])
 
     def _feature_coordinates(self, dtype: torch.dtype | None = None) -> torch.Tensor:
         coordinates = self.feature_tril.to(dtype=dtype)

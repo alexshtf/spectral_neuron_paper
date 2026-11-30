@@ -70,7 +70,7 @@ models:
     -> selected eigenvalue
   ```
 
-  The last `n_monotone` features have full SPD coefficients; the preceding
+  The last `n_monotone` features have full PSD coefficients; the preceding
   coefficients and A0 are freely symmetric.
 - `SparseKthEigval` implements the unconstrained spectral neuron for weighted
   sparse feature IDs. It sums embedding lookups in packed coordinates, with
@@ -91,8 +91,8 @@ generators: general, monotone, and convex targets in one or two dimensions.
 `TargetSpec` is their reproducible identity, while `make_target` and
 `make_bivariate_target` perform seeded dispatch.
 
-Synthetic profiles declare `FitSpec(target_kind, n_monotone, unconstrained)` entries. The original
-profiles use `n_monotone=1` for monotone fits and `0` for unconstrained fits;
+Synthetic profiles declare `FitSpec(target_kind, n_monotone)` entries. The univariate
+and bivariate profiles use `n_monotone=1` for monotone fits and `0` for unconstrained fits;
 their bivariate monotone targets constrain only the second coordinate.
 `bivariate_monotone_both` compares unconstrained and `n_monotone=2` Gram
 neurons on `monotone-both` targets:
@@ -100,9 +100,7 @@ tensor-product cubic B-splines with coefficients increasing along both axes,
 without requiring nonnegative mixed differences. It reuses the synthetic
 runner, profiles, result schema, and validation-based summary functions.
 HIGGS uses `n_monotone=0`; Criteo's sparse model is unconstrained.
-Both therefore record `n_monotone=0` in results. The old spectral model
-classes and diagonal-only monotone coefficient are removed. To use a larger
-monotone tail directly:
+For example, a model with three inputs and a monotone tail of length two is
 
 ```python
 from paper.models import KthEigvalMonotone
@@ -120,26 +118,17 @@ embedding them. This is also the interface used by HIGGS robustness. Each
 forward transforms the monotone coefficients once and sums in packed symmetric
 coordinates before constructing the input pencils.
 
-Initialization is designed jointly for the entire pencil. A0 starts diagonal,
-with selected eigenvalue zero, lower eigenvalues at -1 and higher ones at +1.
-Its parameters still span every symmetric matrix. Feature matrices start as
-`Ai = ci I + Ei`, with `b = fan_in**-0.5` and centers in `[-b, b]`, or
-`[b/2, b]` for monotone features. Dense, traceless perturbations are sampled
-directly in packed coordinates. A nonzero coupling to A0's selected eigenvector
-ensures that every feature matrix fails to commute with A0 when dimension
-exceeds one.
-
-Each perturbation is normalized to Frobenius norm
-`min(b/4, 1/(4 R fan_in))`, where `R = init_radius`. This uses the isometry of
-`TrilEmbed` and requires neither dense batches of matrices nor eigensolves.
-For any `fan_in` terms with weights bounded by R, the perturbation of the pencil
-has operator norm at most 1/4. Weyl's inequality then leaves the selected gap
-at least 1/2. The positive centers dominate their perturbations, so monotone
-coefficients are SPD before conversion to Gram coordinates via Cholesky.
-Gram stores the raw lower
-triangle of L (no off-diagonal scaling and no diagonal transform) and forms
-`A = L @ L.T`. This needs no coefficient factorization during training and
-allows singular PSD matrices. Dimension one is necessarily affine.
+The intercept starts at `Q diag(s) Q^T`, with a random orthogonal Q and an
+ordered spectrum of -1, 0, and +1 around the selected index. Each feature
+starts at a scalar identity plus independent uniform jitter on its diagonal.
+For fan-in n, the scalar is uniform on `[-b, b]` for free coefficients and
+`[b/2, b]` for monotone coefficients, with `b = 1/sqrt(n)`. The jitter has
+half-width `1/(20 n)`, reduced to `1/(4 R n)` for an input radius R above 5.
+At most n inputs of magnitude at most R give a combined jitter of operator
+norm at most 1/4, preserving a selected gap of at least 1/2. For dimension
+greater than one the random intercept and diagonal features generically fail
+to commute. Monotone factors start at the entrywise square roots of the
+feature diagonals and train over their entire lower triangles.
 
 For sparse inputs, `num_features` is the vocabulary size and `num_fields` is
 the number of active IDs per example. The same bound applies even when IDs
@@ -154,28 +143,9 @@ arms. HIGGS and Criteo use `symmetric`; HIGGS robustness
 validates it when selecting learning rates from scaling results. The CLI and notebook default paths now
 use `local-runs/`, matching Make's default output directory.
 
-Synthetic experiments use freely symmetric A0 and unconstrained coefficients,
-and A = L L^T for the last `n_monotone` coefficients. L stores raw lower-triangular
-entries, including an unconstrained diagonal. Both representations use d(d+1)/2
-parameters per coefficient. There is no parametrization selector.
-
-Initialization constructs Ai = ai I + Ei with dense, noncommuting perturbations
-and a controlled selected eigenvalue gap. Monotone features have positive centers
-and are encoded with L = chol(Ai); other coefficients stay directly symmetric.
-Changing `n_monotone` changes the initial affine slopes, while the initial
-nonlinear component and eigenvalue gaps match for a fixed seed. Adam uses no
-weight decay; learning rates and checkpoints are selected using validation.
-
-`make univariate` and `make bivariate` each run three fits per grid point:
-unconstrained models on general and monotone targets, and a model enforcing
-monotonicity on the monotone targets. `make bivariate-both` runs two fits:
-fully unconstrained and monotone in both features. Profiles, worker parallelism,
-and progress reporting apply to each complete grid.
-
-`make bivariate-both` invokes `bivariate_monotone_both` and writes
-`local-runs/bivariate_monotone_both_<profile>.csv.zst`. The notebooks validate
-the current grid before plotting. Completed parametrization comparisons are
-preserved as historical artifacts under `local-runs/archive/` and `plots/`.
+The [bivariate-both analysis notebook](notebooks/bivariate_monotone_both_fitting.ipynb)
+reads `local-runs/bivariate_monotone_both_full.csv.zst`, validates the expected
+grid, and compares the symmetric and monotone fits on the same targets.
 
 ## 2. FitStream-native training
 

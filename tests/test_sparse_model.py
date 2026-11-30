@@ -41,11 +41,11 @@ def test_sparse_initialization_controls_any_active_sum(num_features):
     ).double()
     base = model.tril_emb(model.base_tril)
     features = model.tril_emb(model.feature_tril.weight)
-    centers = features.diagonal(dim1=-2, dim2=-1).mean(dim=-1)
-    perturbations = features - centers[:, None, None] * torch.eye(3)
-    norms = torch.linalg.matrix_norm(perturbations)
-    assert 5 * model.num_fields * norms.amax() <= 0.25 + 1e-6
-    assert centers.abs().amax() <= model.num_fields**-0.5 + 1e-6
+    diagonals = features.diagonal(dim1=-2, dim2=-1)
+    assert torch.equal(features, torch.diag_embed(diagonals))
+    jitter = 1 / (20 * model.num_fields)
+    assert torch.all(diagonals.amax(-1) - diagonals.amin(-1) <= 2 * jitter + 1e-6)
+    assert diagonals.abs().amax() <= model.num_fields**-0.5 + jitter
     assert torch.all(torch.linalg.matrix_norm(base @ features - features @ base) > 1e-6)
 
     last = num_features - 1

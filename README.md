@@ -16,7 +16,7 @@ state-of-the-art benchmark submissions.
 Dense spectral experiments use `KthEigvalMonotone`: the last `n_monotone`
 feature matrices are PSD, parametrized by triangular Gram,
 while A0 and the other coefficients are freely symmetric. Synthetic monotone
-fits use `n_monotone=1` (the second coordinate in the original bivariate case)
+fits use `n_monotone=1` (the second coordinate in the bivariate experiment)
 or `n_monotone=2` in the `bivariate_monotone_both` experiment;
 unconstrained synthetic fits and HIGGS use `0`. Criteo uses `SparseKthEigval`,
 an unconstrained spectral neuron with weighted sparse feature IDs and sparse
@@ -107,19 +107,17 @@ and noise sequence. Memory usage grows with the fit's training-sample budget.
 `bivariate_monotone_both` compares unconstrained (`n_monotone=0`) and fully
 monotone (`n_monotone=2`) spectral neurons on targets increasing in both inputs.
 Gram learns raw lower-triangular entries of L and forms `A = L @ L.T`, with
-Cholesky used only for initialization. Its parameter count matches the direct
+diagonal factors initialized by entrywise square roots. Its parameter count matches the direct
 symmetric baseline; Adam uses no weight decay, and each arm selects its own learning rate.
 The targets are tensor-product cubic B-splines with ordered coefficient grids;
 mixed interactions may have either sign. Complexity is the number of B-spline
-coefficients per axis (5, 9, or 13), with degree fixed at three. The original
-`bivariate` experiment still constrains only the second coordinate.
+coefficients per axis (5, 9, or 13), with degree fixed at three. The
+`bivariate` experiment constrains only the second coordinate.
 
-The new experiment uses the same `sanity`, `small`, and `full` profile budgets,
-learning-rate selection, parallel workers, and progress reporting. Its logs use
-`target_kind="monotone-both"` and work with `synthetic.validate_raw` and
-`synthetic.summarize_results`. Pass its own profile to `validate_raw` so the
-expected fits match. The default output is
-`local-runs/bivariate_monotone_both_<profile>.csv.zst`.
+All three experiments use the same profiles (`sanity`, `small`, and `full`),
+validation-based learning-rate selection, parallel workers, and progress bar.
+The bivariate-both runner writes `local-runs/bivariate_monotone_both_<profile>.csv.zst`
+and labels its targets `monotone-both`.
 
 Quick checks:
 
@@ -152,11 +150,12 @@ set the notebook's result path too.
 Synthetic experiments use freely symmetric A0 and unconstrained coefficients,
 and A = L L^T for the last `n_monotone` coefficients. L stores raw lower-triangular
 entries, including an unconstrained diagonal. Both representations use d(d+1)/2
-parameters per coefficient. There is no parametrization selector.
+parameters per coefficient.
 
-Initialization constructs Ai = ai I + Ei with dense, noncommuting perturbations
-and a controlled selected eigenvalue gap. Monotone features have positive centers
-and are encoded with L = chol(Ai); other coefficients stay directly symmetric.
+Initialization randomly rotates the gapped intercept and starts each feature at
+a scalar identity plus independent diagonal jitter. For monotone features the
+initial diagonal is positive. Every lower-triangular factor entry can move
+during training, including those initialized at zero.
 Changing `n_monotone` changes the initial affine slopes, while the initial
 nonlinear component and eigenvalue gaps match for a fixed seed. Adam uses no
 weight decay; learning rates and checkpoints are selected using validation.
@@ -167,10 +166,9 @@ monotonicity on the monotone targets. `make bivariate-both` runs two fits:
 fully unconstrained and monotone in both features. Profiles, worker parallelism,
 and progress reporting apply to each complete grid.
 
-`make bivariate-both` invokes `bivariate_monotone_both` and writes
-`local-runs/bivariate_monotone_both_<profile>.csv.zst`. The notebooks validate
-the current grid before plotting. Completed parametrization comparisons are
-preserved as historical artifacts under `local-runs/archive/` and `plots/`.
+The [bivariate-both analysis notebook](notebooks/bivariate_monotone_both_fitting.ipynb)
+validates the run, plots the target surfaces and learning curves, and compares
+the two models at the largest training budget.
 
 ## Real-data experiments
 

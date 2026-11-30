@@ -81,7 +81,7 @@ def test_trailing_features_are_monotone_and_preceding_features_have_free_sign(
 
 
 @pytest.mark.parametrize("eig_idx", [0, 2, 4])
-@pytest.mark.parametrize("radius", [0.1, 5.0])
+@pytest.mark.parametrize("radius", [0.1, 5.0, 8.0])
 @torch.no_grad()
 def test_joint_initialization_preserves_gap_and_breaks_commutation(eig_idx, radius):
     model = make_seeded_model(
@@ -96,14 +96,27 @@ def test_joint_initialization_preserves_gap_and_breaks_commutation(eig_idx, radi
         torch.linalg.eigvalsh(base), expected_spectrum, rtol=0, atol=1e-6
     )
 
-    centers = features.diagonal(dim1=-2, dim2=-1).mean(dim=-1)
-    perturbations = features - centers[:, None, None] * torch.eye(5)
-    norms = torch.linalg.matrix_norm(perturbations, ord=2)
+    diagonals = features.diagonal(dim1=-2, dim2=-1)
+    assert torch.equal(features, torch.diag_embed(diagonals))
+    assert base.tril(-1).abs().max() > 0
+    jitter = min(1 / 20, 1 / (4 * radius)) / model.num_features
+    assert torch.all(diagonals.amax(-1) - diagonals.amin(-1) <= 2 * jitter + 1e-6)
+
+    # Only scalar centers change when the same seeded pencil has a monotone tail.
+    free = make_seeded_model(
+        lambda: KthEigvalMonotone(3, 5, eig_idx, n_monotone=0, init_radius=radius),
+        seed=12,
+    ).double()
+    free_base, free_features = free.coefficient_matrices()
+    torch.testing.assert_close(base, free_base)
+    torch.testing.assert_close(features[0], free_features[0])
+    delta = (features - free_features).diagonal(dim1=-2, dim2=-1)
+    torch.testing.assert_close(delta, delta[:, :1].expand_as(delta))
+    positive = diagonals[-model.n_monotone :]
     bound = model.num_features**-0.5
-    assert radius * norms.sum() <= 0.25 + 1e-5
-    assert norms.amax() <= bound / 4 + 1e-6
-    assert torch.all(centers[-model.n_monotone :] >= bound / 2 - 1e-6)
-    assert torch.all(torch.linalg.eigvalsh(features[-model.n_monotone :]) > 0)
+    assert torch.all((positive >= bound / 2 - jitter) & (positive <= bound + jitter))
+    factors = model.tril_emb.lower(model.feature_tril[-model.n_monotone :])
+    torch.testing.assert_close(factors, torch.diag_embed(positive.sqrt()))
     assert torch.all(torch.linalg.matrix_norm(base @ features - features @ base) > 1e-6)
 
     bounds = torch.tensor([-radius, radius], dtype=torch.float64)
@@ -128,6 +141,10 @@ def test_monotone_initialization_is_seeded_without_ambient_rng_changes():
         lambda: KthEigvalMonotone(3, 5, n_monotone=2), seed=19
     )
 
+    another = make_seeded_model(
+        lambda: KthEigvalMonotone(3, 5, n_monotone=2), seed=20
+    )
+    assert not torch.allclose(first.base_tril, another.base_tril)
     assert torch.equal(torch.random.get_rng_state(), state)
     for name, value in first.state_dict().items():
         torch.testing.assert_close(value, second.state_dict()[name], rtol=0, atol=0)
@@ -187,7 +204,9 @@ def test_monotone_model_trains_with_finite_gradients_and_metrics():
 
     assert metrics["train_size"].tolist() == [8, 16, 32]
     assert np.isfinite(metrics[["val_rmse", "test_rmse", "train_seconds"]]).all().all()
-    assert not torch.equal(model.feature_tril, initial)
+    off_diagonal = ~model.tril_emb.diagonal
+    assert initial[-1, off_diagonal].count_nonzero() == 0
+    assert torch.all(model.feature_tril[-1, off_diagonal] != 0)
     assert all(
         parameter.grad is not None and torch.isfinite(parameter.grad).all()
         for parameter in model.parameters()
