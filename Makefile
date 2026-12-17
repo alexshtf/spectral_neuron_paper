@@ -6,11 +6,13 @@ PROFILE ?= full
 export OMP_NUM_THREADS ?= 1
 export MKL_NUM_THREADS ?= 1
 
-# Set these to the headerless source files for the real-data experiments.
+# Input files for the real-data experiments.
 HIGGS ?=
+NIST ?= $(HOME)/datasets/nist_ground/ground.parquet
+RAINFALL ?= $(HOME)/datasets/rainfall/annual_maxima.parquet
 CRITEO ?=
 
-.PHONY: setup notebook test univariate bivariate bivariate-both bivariate-monotone-both higgs-scaling criteo-scaling higgs-robustness
+.PHONY: nist rainfall setup notebook test univariate bivariate bivariate-both bivariate-monotone-both higgs-scaling criteo-scaling higgs-robustness
 
 # Avoid multiplying worker pools when several targets are requested with -j.
 .NOTPARALLEL:
@@ -31,6 +33,14 @@ univariate bivariate bivariate-monotone-both:
 	taskset -c 0-$$(( $(WORKERS) - 1 )) uv run python -m paper.experiments.$(subst -,_,$@) \
 		--profile "$(PROFILE)" --workers "$(WORKERS)" \
 		--out "$(OUT_DIR)/$(subst -,_,$@)_$(PROFILE).csv.zst"
+
+nist: DATA_FILE = $(NIST)
+rainfall: DATA_FILE = $(RAINFALL)
+nist rainfall:
+	mkdir -p "$(OUT_DIR)"
+	taskset -c 0-$$(( $(WORKERS) - 1 )) uv run python -m paper.experiments.$@ \
+		--data "$(DATA_FILE)" --profile "$(PROFILE)" --workers "$(WORKERS)" \
+		--out-dir "$(OUT_DIR)"
 
 higgs-scaling:
 	@test -n "$(HIGGS)" || { echo "Set HIGGS to the HIGGS CSV path." >&2; exit 1; }

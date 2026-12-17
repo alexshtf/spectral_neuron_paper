@@ -10,10 +10,12 @@ dependencies = [
     "matplotlib>=3.11.0,<4.0.0",
     "numpy>=2.4.6,<3.0.0",
     "pandas>=3.0.5,<4.0.0",
+    "pyarrow>=26.0.1",
     "scipy>=1.18.0,<2.0.0",
     "seaborn>=0.13.2",
     "torch>=2.15.0,<3.0.0",
     "tqdm>=4.67.1,<5.0.0",
+    "websocket-client>=1.8,<2",
     "zstandard>=0.25.0,<0.26.0",
 ]
 

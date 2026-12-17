@@ -170,6 +170,107 @@ The [bivariate-both analysis notebook](notebooks/bivariate_monotone_both_fitting
 validates the run, plots the target surfaces and learning curves, and compares
 the two models at the largest training budget.
 
+## NIST ground-array solar power
+
+Run `uv run python -m paper.nist_ground` to prepare the one-minute ground-array
+measurements from the [NIST PV portal](https://pvdata.nist.gov/). The optional
+positional argument changes the default directory, `~/datasets/nist_ground`.
+The script caches the 2015–2020 ZIP archives under `raw/` and writes
+`ground.parquet` with internal Zstandard compression and `citation.bib`.
+
+Each row represents one operating minute in the source time zone (UTC−05:00).
+We require irradiance of at least 20 W/m² on the panel plane, positive DC power,
+inverter status 5, zero main fault code, valid nonnegative wind speed, and
+complete inputs. We take the median of at least five backsheet readings in
+[−40, 100] °C from probes 1–9. Probe 10 measures inverter temperature.
+See the [NIST data dictionary](https://www.nist.gov/file/391591).
+
+Run `make nist WORKERS=14` to compare the freely symmetric and triangular Gram
+models. Both use ambient temperature, wind speed, irradiance, and negated module
+temperature. The Gram model constrains the last two coefficients, so predicted
+power is nondecreasing in irradiance and nonincreasing in module
+temperature. The file stores DC power in kW. Training divides it by the
+[271 kW rated DC power](https://www.nist.gov/el/beed/heat-transfer-alternative-energy-systems/photovoltaic-testbeds).
+The [NIST analysis notebook](notebooks/nist_scaling.ipynb) converts RMSE back
+to kW.
+
+We split distinct operating days chronologically. The earliest 80% form the
+training pool, the next 10% are used for validation, and the last 10% for
+testing. Both boundaries round down to whole days. Coverage has gaps,
+particularly in 2019. Each data seed permutes the training days. The full
+profile takes nested prefixes of 4, 8, …, 1,024 days. We use every retained
+minute of each selected day, standardize inputs on those minutes alone,
+shuffle them each epoch, and fit a fresh model at each budget.
+
+The two arms share the same days, minibatch order and initialization seeds.
+For each budget, dimension (3, 7, 11) and arm, we select the learning rate
+(0.003, 0.01, 0.03) by median best validation RMSE over four day permutations
+and two initializations. We retrain with eight new permutations and six new
+initializations. Each fit checks validation RMSE after whole epochs totaling
+at least 128 Adam steps (batch size 512). We stop after six checks without an
+improvement exceeding 0.00001 in normalized RMSE or after 60 checks, then
+restore the best validation checkpoint. Only evaluation fits score the test set.
+
+Use `PROFILE=sanity|small|full`, `OUT_DIR`, or `NIST=/path/to/ground.parquet`
+to override the defaults. The full run writes `local-runs/nist_days_full.csv.zst`.
+
+## Canadian annual rainfall maxima
+
+Run `uv run python -m paper.rainfall` to prepare the
+[ECCC short-duration rainfall archive](https://collaboration.cmc.ec.gc.ca/cmc/climate/Engineer_Climate/IDF/)
+(version 3.40). The optional directory argument defaults to `~/datasets/rainfall`.
+The script caches the ZIP in `raw/` and writes `citation.bib` and
+`annual_maxima.parquet` with internal Zstandard compression.
+
+Each row contains one observed annual maximum depth in millimeters for a station,
+year, and duration (5 minutes to 24 hours). Missing durations are omitted individually.
+The file retains latitude and longitude in degrees, elevation in meters, and
+station ID for splitting. It also includes unit-sphere coordinates
+(`geo_x`, `geo_y`, `geo_z`) and the natural log of duration in minutes.
+For an exceedance query at threshold h in millimeters, the label is
+`rainfall_mm >= h`. Generate queries after splitting by station and estimate
+standardization statistics on the training partition.
+
+### Predicting exceedances at unseen stations
+
+Run `make rainfall WORKERS=14` to compare the unconstrained and triangular Gram
+neurons. `PROFILE=sanity|small|full`, `OUT_DIR`, and `RAINFALL=/path/to/annual_maxima.parquet`
+control the grid, output directory, and input file. The default output is
+`local-runs/rainfall_full.csv.zst`.
+
+The full experiment varies the number of training stations from 4 to 512 in
+powers of two. A fixed split (seed 2026) reserves 113 stations for validation
+and 113 for testing. Each data seed permutes the remaining 525 stations once.
+Each budget uses a prefix of that permutation and fits a fresh model. Both arms
+share station subsets, minibatch orders, threshold draws and initialization seeds.
+
+Each pass shuffles the annual maxima and draws a fresh log-uniform threshold
+between 1 and 256 mm per observation. The model sees the three unit-sphere
+coordinates, elevation, year, log duration and negative log threshold. The first
+six inputs use the selected training stations' means and standard deviations.
+The last uses the known moments of the log-uniform design. Triangular Gram
+coefficients on the last two inputs enforce nondecreasing probability with
+duration and nonincreasing probability with threshold.
+
+Validation and test use 17 fixed thresholds spaced uniformly in log space from
+1 to 256 mm. The full profile checks validation log-loss after each block of
+whole epochs containing at least 128 Adam steps (batch size 512). Training stops
+after six checks without an improvement exceeding 0.0001, or after 60 checks.
+The log records the best epoch, total training epochs and steps, and whether
+the fit reached the cap.
+
+For each station count, dimension (3, 7, 11), and arm, select the learning rate
+(0.003, 0.01, 0.03) by median best validation log-loss over four data seeds
+and two initialization seeds. Retrain with eight new data seeds and six new
+initializations, restoring each fit's best validation checkpoint before testing.
+Report test log-loss and Brier score over all observed row–threshold pairs.
+For each monotone axis, record the fraction of adjacent comparisons violating
+the constraint by more than 1e-6 in probability and the mean magnitude among
+violations (zero if none). Duration comparisons stay within station and year
+and use consecutive available durations. The
+[rainfall analysis notebook](notebooks/rainfall_scaling.ipynb) compares test
+scores, paired changes in log-loss and the incidence of violations.
+
 ## Real-data experiments
 
 Set the two source paths before using the commands below:
