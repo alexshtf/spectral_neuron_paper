@@ -4,21 +4,16 @@ import numpy as np
 import pytest
 import torch
 
-from paper.datasets.synthetic import (
-    TargetSpec,
-    make_bivariate_target,
-    make_bivariate_task,
-    make_target,
-    make_univariate_task,
-)
+from paper.datasets.synthetic import SyntheticTask, TargetSpec, make_target
 
 # Bivariate test grid
 
 
 def test_bivariate_task_requires_a_perfect_square_test_size():
     with pytest.raises(ValueError, match="perfect square"):
-        make_bivariate_task(
+        SyntheticTask(
             lambda x: x[..., 0],
+            input_dim=2,
             lower=-1.0,
             upper=1.0,
             batch_size=4,
@@ -30,11 +25,9 @@ def test_bivariate_task_requires_a_perfect_square_test_size():
 
 
 def test_bivariate_task_uses_a_square_tensor_product_test_grid():
-    target = make_bivariate_target(TargetSpec(kind="general", complexity=5, seed=1))
-    task = make_bivariate_task(
-        target,
-        lower=-1.0,
-        upper=1.0,
+    spec = TargetSpec("general", 5, seed=1, input_dim=2, lower=-1, upper=1)
+    task = SyntheticTask.from_spec(
+        spec,
         batch_size=4,
         val_size=3,
         test_size=9,
@@ -45,9 +38,10 @@ def test_bivariate_task_uses_a_square_tensor_product_test_grid():
     grid = np.linspace(-1.0, 1.0, 3)
     expected = np.array([(x1, x2) for x1 in grid for x2 in grid])
     assert task.input_dim == 2
-    assert task.x_val.shape == (3, 2)
-    np.testing.assert_allclose(task.x_test.numpy(), expected, rtol=1e-6, atol=1e-6)
-    np.testing.assert_allclose(task.y_test.numpy(), target(expected), rtol=1e-6, atol=1e-6)
+    assert task.validation[0].shape == (3, 2)
+    x, y = task.test
+    np.testing.assert_allclose(x.numpy(), expected, rtol=1e-6, atol=1e-6)
+    np.testing.assert_allclose(y.numpy(), make_target(spec)(expected), rtol=1e-6, atol=1e-6)
 
 
 # Training samples and observation noise
@@ -60,8 +54,9 @@ def test_training_inputs_match_across_noise_levels():
 
 
 def _identity_task(noise_std):
-    return make_univariate_task(
+    return SyntheticTask(
         lambda x: x[..., 0],
+        input_dim=1,
         lower=-1.0,
         upper=1.0,
         batch_size=4,
@@ -75,23 +70,14 @@ def _identity_task(noise_std):
 
 @pytest.mark.parametrize("noise_std", [0.0, 0.1])
 @pytest.mark.parametrize(
-    ("make_task", "make_function", "kind"),
-    [
-        (make_univariate_task, make_target, "general"),
-        (make_univariate_task, make_target, "monotone"),
-        (make_bivariate_task, make_bivariate_target, "general"),
-        (make_bivariate_task, make_bivariate_target, "monotone"),
-        (make_bivariate_task, make_bivariate_target, "monotone-both"),
-    ],
+    ("input_dim", "kind"),
+    [(1, "general"), (1, "monotone"), (2, "general"), (2, "monotone"), (2, "monotone-both")],
 )
-def test_prepared_training_data_matches_seeded_minibatch_stream(
-    make_task, make_function, kind, noise_std
-):
-    target = make_function(TargetSpec(kind, complexity=5, seed=2))
-    task = make_task(
-        target,
-        lower=-4,
-        upper=4,
+def test_prepared_training_data_matches_seeded_minibatch_stream(input_dim, kind, noise_std):
+    spec = TargetSpec(kind, complexity=5, seed=2, input_dim=input_dim)
+    target = make_target(spec)
+    task = SyntheticTask.from_spec(
+        spec,
         batch_size=4,
         val_size=3,
         test_size=9,

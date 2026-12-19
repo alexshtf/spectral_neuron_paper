@@ -11,60 +11,40 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.figure import Figure
 
-from paper.datasets.synthetic import TargetSpec, make_bivariate_target, make_target
+from paper.datasets.synthetic import TargetSpec, make_target
 
 
-def plot_target_gallery(specs: list[TargetSpec]) -> Figure:
-    """Plot each curve at 1,000 equally spaced points over its full interval."""
-    fig, axes = _gallery_grid(len(specs), cell_width=4, cell_height=3)
+def plot_target_gallery(specs: list[TargetSpec], *, resolution: int = 200) -> Figure:
+    """Plot the curves or surfaces specified by `specs`.
 
-    for spec, ax in zip(specs, axes):
-        target = make_target(spec)
-        xs = np.linspace(spec.lower, spec.upper, 1000)
-        ax.plot(xs, target(xs))
-        ax.set_title(f"{spec.kind}, complexity={spec.complexity}, seed={spec.seed}")
+    We evaluate each curve at 1,000 equally spaced points. For a surface,
+    `resolution` gives the number of points per axis of the contour grid.
+    Each surface has its own color scale.
 
-    return fig
-
-
-def plot_bivariate_target_gallery(specs: list[TargetSpec], *, resolution: int = 200) -> Figure:
-    """Draw a filled contour plot of each surface on a square grid.
-
-    `resolution` is the number of points on each axis. Each panel has its
-    own color scale, so the same color can represent different values in
-    different panels.
+    For example, `plot_target_gallery(profile.targets("monotone"))` shows
+    one increasing curve or surface at each complexity in a synthetic
+    experiment profile.
     """
-    if resolution < 2:
-        raise ValueError(f"resolution must be at least 2; got {resolution}")
-
-    fig, axes = _gallery_grid(len(specs), cell_width=4.5, cell_height=4)
-
-    for spec, ax in zip(specs, axes):
-        target = make_bivariate_target(spec)
-        grid = np.linspace(spec.lower, spec.upper, resolution)
-        x1, x2 = np.meshgrid(grid, grid, indexing="ij")
-        values = target(np.stack((x1, x2), axis=-1))
-        contour = ax.contourf(x1, x2, values, levels=20)
-        fig.colorbar(contour, ax=ax)
-        ax.set_title(f"{spec.kind}, complexity={spec.complexity}, seed={spec.seed}")
-        ax.set(xlabel="$x_1$", ylabel="$x_2$")
-        ax.set_aspect("equal")
-
-    return fig
-
-
-def _gallery_grid(count: int, *, cell_width: float, cell_height: float):
-    if not count:
-        raise ValueError("at least one target is required")
-    cols = ceil(sqrt(count))
-    rows = ceil(count / cols)
+    width, height = (4, 3) if specs[0].input_dim == 1 else (4.5, 4)
+    cols = ceil(sqrt(len(specs)))
+    rows = ceil(len(specs) / cols)
     fig, axes = plt.subplots(
-        rows,
-        cols,
-        squeeze=False,
-        figsize=(cell_width * cols, cell_height * rows),
-        layout="constrained",
+        rows, cols, squeeze=False, figsize=(width * cols, height * rows), layout="constrained"
     )
-    for ax in axes.flat[count:]:
+    for spec, ax in zip(specs, axes.flat):
+        target = make_target(spec)
+        if spec.input_dim == 1:
+            x = np.linspace(spec.lower, spec.upper, 1000)
+            ax.plot(x, target(x))
+        else:
+            grid = np.linspace(spec.lower, spec.upper, resolution)
+            x1, x2 = np.meshgrid(grid, grid, indexing="ij")
+            values = target(np.stack((x1, x2), axis=-1))
+            contour = ax.contourf(x1, x2, values, levels=20)
+            fig.colorbar(contour, ax=ax)
+            ax.set(xlabel="$x_1$", ylabel="$x_2$", aspect="equal")
+        ax.set_title(f"{spec.kind}, complexity={spec.complexity}, seed={spec.seed}")
+
+    for ax in axes.flat[len(specs) :]:
         ax.set_visible(False)
-    return fig, axes.flat
+    return fig

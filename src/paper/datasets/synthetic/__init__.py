@@ -16,23 +16,19 @@ We evaluate the resulting function `f` at 100 equally spaced points.
 >>> f(x).shape
 (100,)
 
-The seed in `TargetSpec` determines the curve. Given `f`, `make_synthetic_task`
-uses separate seeds for the uniform training and validation samples.
-It adds optional Gaussian noise only to the training responses. The test
-set contains exact values of `f` on a regular grid.
+The seed in `TargetSpec` determines the curve. With `SyntheticTask.from_spec`
+we can vary the training and validation samples independently while
+keeping the curve fixed. The task adds optional Gaussian noise to training
+responses and evaluates the exact target on a regular test grid.
 """
 
-from .targets import ArrayTarget, TargetKind, TargetSpec, make_bivariate_target, make_target
-from .task import SyntheticTask, make_bivariate_task, make_synthetic_task, make_univariate_task
+from .targets import ArrayTarget, TargetKind, TargetSpec, make_target
+from .task import SyntheticTask
 
 __all__ = [
     "ArrayTarget",
     "SyntheticTask",
     "TargetKind",
     "TargetSpec",
-    "make_bivariate_target",
-    "make_bivariate_task",
-    "make_synthetic_task",
     "make_target",
-    "make_univariate_task",
 ]

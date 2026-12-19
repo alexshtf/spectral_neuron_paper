@@ -11,7 +11,6 @@ it at new points does not resample its coefficients.
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from functools import partial
 from typing import Literal
 
 import numpy as np
@@ -25,9 +24,11 @@ type TargetKind = Literal["general", "monotone", "monotone-both", "convex"]
 class TargetSpec:
     """The family, complexity, domain and random seed of a target function.
 
-    `complexity` specifies the number of grid points per axis. For
-    `"monotone-both"` it specifies the number of B-spline coefficients
-    per axis instead. Each coordinate ranges from `lower` to `upper`.
+    The input dimension selects a curve (`input_dim=1`) or a surface
+    (`input_dim=2`). Each coordinate ranges from `lower` to `upper`.
+    For a surface monotone in both coordinates, `complexity` counts
+    B-spline coefficients along each axis. For all other families it
+    counts interpolation points along each axis.
     """
 
     kind: TargetKind
@@ -35,9 +36,10 @@ class TargetSpec:
     seed: int
     lower: float = -4.0
     upper: float = 4.0
+    input_dim: int = 1
 
 
-def make_target(spec: TargetSpec, *, input_dim: int = 1) -> ArrayTarget:
+def make_target(spec: TargetSpec) -> ArrayTarget:
     """Construct the target function specified by `spec`.
 
     The returned function maps a NumPy array of shape `(n, input_dim)`
@@ -48,127 +50,65 @@ def make_target(spec: TargetSpec, *, input_dim: int = 1) -> ArrayTarget:
     leaves the shape unrestricted, `"monotone"` constrains only the second
     coordinate and `"monotone-both"` constrains both coordinates.
     """
-    factories = {
-        (1, "general"): random_general_1d,
-        (1, "monotone"): random_monotone_1d,
-        (1, "convex"): random_convex_1d,
-        (2, "general"): random_general_2d,
-        (2, "monotone"): random_monotone_2d,
-        (2, "monotone-both"): random_monotone_both_2d,
-    }
-    factory = factories[input_dim, spec.kind]
-    return factory(
-        spec.complexity,
-        lower=spec.lower,
-        upper=spec.upper,
-        rng=np.random.default_rng(spec.seed),
-    )
+    rng = np.random.default_rng(spec.seed)
+    if spec.input_dim == 2 and spec.kind == "monotone-both":
+        return _monotone_tensor_spline(spec, rng)
+
+    grid = np.linspace(spec.lower, spec.upper, spec.complexity)
+    if spec.input_dim == 1:
+        return _curve(spec.kind, grid, rng)
+    if spec.input_dim == 2 and spec.kind == "general":
+        return _general_surface(grid, rng)
+    if spec.input_dim == 2 and spec.kind == "monotone":
+        return _monotone_surface(grid, rng)
+    raise ValueError(f"Unknown target family {spec.kind!r} for {spec.input_dim} inputs")
 
 
-make_bivariate_target = partial(make_target, input_dim=2)
+def _curve(kind: TargetKind, grid: np.ndarray, rng: np.random.Generator) -> ArrayTarget:
+    """Interpolate a random sequence of values on an equally spaced grid.
 
-
-def random_general_1d(
-    complexity: int,
-    *,
-    lower: float = -4.0,
-    upper: float = 4.0,
-    rng: np.random.Generator | None = None,
-) -> ArrayTarget:
-    """Return a natural cubic spline through independent Gaussian values on a uniform grid."""
-    if rng is None:
-        rng = np.random.default_rng(42)
-
-    knots = np.linspace(lower, upper, complexity)
-    values = rng.normal(0.0, 1.0, size=complexity)
-    spline = interp.CubicSpline(knots, values, bc_type="natural", extrapolate=True)
-    return lambda x_np: _eval_1d(spline, x_np)
-
-
-def random_monotone_1d(
-    complexity: int,
-    *,
-    lower: float = -4.0,
-    upper: float = 4.0,
-    rng: np.random.Generator | None = None,
-) -> ArrayTarget:
-    """Return an increasing curve through `complexity` equally spaced grid points.
-
-    We take cumulative sums of independent lognormal increments and
-    standardize the resulting values. Piecewise cubic Hermite interpolation
-    (PCHIP) preserves monotonicity between the grid points.
+    For general curves we fit a natural cubic spline to independent
+    Gaussian values. For increasing curves we accumulate positive
+    increments and use piecewise cubic Hermite interpolation (PCHIP),
+    which preserves monotonicity between grid points. For convex curves
+    we accumulate positive increments in the slopes of successive line
+    segments.
     """
-    if rng is None:
-        rng = np.random.default_rng(42)
+    n = len(grid)
+    match kind:
+        case "general":
+            spline = interp.CubicSpline(grid, rng.normal(size=n), bc_type="natural")
+        case "monotone":
+            values = _standardize(np.cumsum(np.exp(rng.normal(size=n))))
+            spline = interp.PchipInterpolator(grid, values)
+        case "convex":
+            slopes = np.cumsum(np.exp(rng.normal(scale=0.5, size=n - 1)))
+            values = _standardize(np.r_[0.0, np.cumsum(slopes * np.diff(grid))])
+            spline = interp.make_interp_spline(grid, values, k=1)
+        case _:
+            raise ValueError(f"Unknown univariate target family {kind!r}")
 
-    knots = np.linspace(lower, upper, complexity)
-    increments = np.exp(rng.normal(0.0, 1.0, size=complexity))
-    values = _standardize(np.cumsum(increments))
-    spline = interp.PchipInterpolator(knots, values, extrapolate=True)
-    return lambda x_np: _eval_1d(spline, x_np)
+    def target(x: np.ndarray) -> np.ndarray:
+        # Both a vector of x values and a matrix with one column describe a curve.
+        x = np.asarray(x)
+        return spline(x[..., 0] if x.shape[-1:] == (1,) else x)
+
+    return target
 
 
-def random_convex_1d(
-    complexity: int,
-    *,
-    lower: float = -4.0,
-    upper: float = 4.0,
-    rng: np.random.Generator | None = None,
-) -> ArrayTarget:
-    """Return a convex, piecewise linear function on a uniform grid.
+def _general_surface(grid: np.ndarray, rng: np.random.Generator) -> ArrayTarget:
+    """Interpolate independent Gaussian values on a square grid.
 
-    We generate increasing slopes by taking cumulative sums of positive
-    lognormal increments.
+    Cubic interpolation requires at least four points per axis. On
+    coarser grids we use bilinear interpolation.
     """
-    if rng is None:
-        rng = np.random.default_rng(42)
-
-    knots = np.linspace(lower, upper, complexity)
-    dx = np.diff(knots)
-    slopes = np.cumsum(np.exp(rng.normal(0.0, 0.5, size=complexity - 1)))
-    values = np.r_[0.0, np.cumsum(slopes * dx)]
-    values = _standardize(values)
-    spline = interp.make_interp_spline(knots, values, k=1)
-    return lambda x_np: _eval_1d(spline, x_np)
+    n = len(grid)
+    values = rng.normal(size=(n, n))
+    method = "cubic" if n >= 4 else "linear"
+    return interp.RegularGridInterpolator((grid, grid), values, method=method)
 
 
-def _eval_1d(spline: Callable[[np.ndarray], np.ndarray], x_np: np.ndarray) -> np.ndarray:
-    """Evaluate a univariate spline and restore the batch shape of the input."""
-    x = np.asarray(x_np, dtype=float)
-    y = np.asarray(spline(x.reshape(-1)), dtype=float)
-    if x.ndim > 0 and x.shape[-1] == 1:
-        return y.reshape(x.shape[:-1])
-    return y.reshape(x.shape)
-
-
-def random_general_2d(
-    complexity: int,
-    *,
-    lower: float = -4.0,
-    upper: float = 4.0,
-    rng: np.random.Generator | None = None,
-) -> ArrayTarget:
-    """Return a surface that interpolates independent Gaussian values on a square grid.
-
-    We use cubic interpolation when there are at least four points on
-    each axis and linear interpolation on coarser grids.
-    """
-    if rng is None:
-        rng = np.random.default_rng(42)
-
-    knots = np.linspace(lower, upper, complexity)
-    values = rng.normal(0.0, 1.0, size=(complexity, complexity))
-    method = "cubic" if complexity >= 4 else "linear"
-    return interp.RegularGridInterpolator((knots, knots), values, method=method)
-
-
-def random_monotone_2d(
-    complexity: int,
-    *,
-    lower: float = -4.0,
-    upper: float = 4.0,
-    rng: np.random.Generator | None = None,
-) -> ArrayTarget:
+def _monotone_surface(grid: np.ndarray, rng: np.random.Generator) -> ArrayTarget:
     """Return a surface that is nondecreasing in its second coordinate.
 
     At each grid point κᵢ along the first axis, we construct an increasing
@@ -189,39 +129,24 @@ def random_monotone_2d(
     of x₂. The first two derivatives of w vanish at both endpoints, so the
     surface is C² in x₁ and inherits C¹ continuity in x₂ from PCHIP.
     """
-    if rng is None:
-        rng = np.random.default_rng(42)
+    n = len(grid)
+    values = np.cumsum(np.exp(rng.normal(size=(n, n))), axis=1)
+    rows = interp.PchipInterpolator(grid, _standardize(values).T, extrapolate=False)
 
-    knots = np.linspace(lower, upper, complexity)
-    values = np.cumsum(np.exp(rng.normal(0.0, 1.0, size=(complexity, complexity))), axis=1)
-    rows = interp.PchipInterpolator(knots, _standardize(values).T, axis=0, extrapolate=False)
-
-    def target(x_np: np.ndarray) -> np.ndarray:
-        x = np.asarray(x_np, dtype=float)
+    def target(x: np.ndarray) -> np.ndarray:
+        x = np.asarray(x, dtype=float)
         x1 = x[..., 0]
-        left = np.clip(
-            np.searchsorted(knots, x1, side="right") - 1,
-            0,
-            complexity - 2,
-        )
-        t = (x1 - knots[left]) / (knots[left + 1] - knots[left])
-        # Quintic smootherstep: a C2 convex blend between the adjacent rows.
+        left = np.clip(np.searchsorted(grid, x1, side="right") - 1, 0, n - 2)
+        t = (x1 - grid[left]) / (grid[left + 1] - grid[left])
         weight = t**3 * (10.0 + t * (-15.0 + 6.0 * t))
         row_values = rows(x[..., 1])
-        left_values = np.take_along_axis(row_values, left[..., None], axis=-1)[..., 0]
-        right_values = np.take_along_axis(row_values, (left + 1)[..., None], axis=-1)[..., 0]
-        return np.asarray((1.0 - weight) * left_values + weight * right_values)
+        pair = np.take_along_axis(row_values, left[..., None] + [0, 1], axis=-1)
+        return (1.0 - weight) * pair[..., 0] + weight * pair[..., 1]
 
     return target
 
 
-def random_monotone_both_2d(
-    complexity: int,
-    *,
-    lower: float = -4.0,
-    upper: float = 4.0,
-    rng: np.random.Generator | None = None,
-) -> ArrayTarget:
+def _monotone_tensor_spline(spec: TargetSpec, rng: np.random.Generator) -> ArrayTarget:
     """Return a tensor-product cubic B-spline that increases in both coordinates.
 
     We use a sufficient condition for monotonicity of a B-spline. Each
@@ -241,10 +166,9 @@ def random_monotone_both_2d(
     spaced interior knots for C² continuity. The function returns `NaN`
     outside the square.
     """
+    complexity = spec.complexity
     if complexity < 4:
         raise ValueError("cubic B-splines require complexity >= 4")
-    if rng is None:
-        rng = np.random.default_rng(42)
 
     coefficients = rng.lognormal(size=(complexity, complexity))
     coefficients[0, 0] = 0
@@ -256,14 +180,14 @@ def random_monotone_both_2d(
     coefficients = _standardize(coefficients)
 
     knots = np.r_[
-        np.repeat(lower, 3),
-        np.linspace(lower, upper, complexity - 2),
-        np.repeat(upper, 3),
+        np.repeat(spec.lower, 3),
+        np.linspace(spec.lower, spec.upper, complexity - 2),
+        np.repeat(spec.upper, 3),
     ]
     basis = interp.BSpline(knots, np.eye(complexity), k=3, extrapolate=False)
 
-    def target(x_np: np.ndarray) -> np.ndarray:
-        x = np.asarray(x_np, dtype=float)
+    def target(x: np.ndarray) -> np.ndarray:
+        x = np.asarray(x, dtype=float)
         return np.einsum("...i,ij,...j->...", basis(x[..., 0]), coefficients, basis(x[..., 1]))
 
     return target

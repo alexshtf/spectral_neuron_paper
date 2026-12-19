@@ -12,93 +12,77 @@ variance so that changing the noise level also leaves the inputs unchanged.
 """
 
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
-from functools import partial
 from itertools import pairwise
 from math import isqrt
+from typing import Self
 
 import numpy as np
 import torch
 
 from paper.training import Batch
 
-from .targets import ArrayTarget
+from .targets import ArrayTarget, TargetSpec, make_target
 
 
-def make_synthetic_task(
-    target: ArrayTarget,
-    *,
-    input_dim: int,
-    lower: float,
-    upper: float,
-    batch_size: int,
-    val_size: int,
-    test_size: int,
-    validation_seed: int,
-    train_seed: int,
-    noise_std: float = 0.0,
-) -> SyntheticTask:
-    """Generate a regression task for a univariate or bivariate function.
-
-    We sample training and validation points uniformly between `lower`
-    and `upper` in each coordinate. The callable `target` maps an array
-    of points to one value per row. We add independent Gaussian noise
-    with standard deviation `noise_std` only to the training values.
-
-    The validation sample and the regular test grid remain fixed across
-    checkpoints. For bivariate targets, `test_size` must be a positive
-    perfect square. For example, `test_size=100` gives a 10 × 10 grid.
-    """
-    rng = np.random.default_rng(validation_seed)
-    validation = rng.uniform(lower, upper, size=(val_size, input_dim))
-    test = _test_grid(input_dim, lower, upper, test_size)
-
-    tensor = partial(torch.as_tensor, dtype=torch.get_default_dtype())
-    return SyntheticTask(
-        target,
-        input_dim,
-        lower,
-        upper,
-        batch_size,
-        train_seed,
-        x_val=tensor(validation),
-        y_val=tensor(target(validation)).reshape(-1),
-        x_test=tensor(test),
-        y_test=tensor(target(test)).reshape(-1),
-        noise_std=noise_std,
-    )
-
-
-make_univariate_task = partial(make_synthetic_task, input_dim=1)
-make_bivariate_task = partial(make_synthetic_task, input_dim=2)
-
-
-def _test_grid(input_dim: int, lower: float, upper: float, test_size: int) -> np.ndarray:
-    """Return the points of a regular grid, with one row per point."""
-    if input_dim == 1:
-        return np.linspace(lower, upper, test_size)[:, None]
-    side = isqrt(test_size)
-    if not side or side**2 != test_size:
-        raise ValueError("bivariate test_size must be a positive perfect square")
-    grid = np.linspace(lower, upper, side)
-    return np.stack(np.meshgrid(grid, grid, indexing="ij"), axis=-1).reshape(-1, 2)
-
-
-@dataclass(frozen=True)
 class SyntheticTask:
-    """A target function and sampling parameters with fixed validation and test tensors."""
+    """A regression problem with fresh training samples and fixed evaluation sets.
 
-    target: ArrayTarget
-    input_dim: int
-    lower: float
-    upper: float
-    batch_size: int
-    train_seed: int
-    x_val: torch.Tensor
-    y_val: torch.Tensor
-    x_test: torch.Tensor
-    y_test: torch.Tensor
-    noise_std: float = 0.0
+    The callable `target` maps an array of points to one value per row.
+    Training and validation points are uniform on the interval from
+    `lower` to `upper` in each coordinate. Only the training responses
+    include Gaussian noise.
+
+    The `validation` and `test` attributes are pairs of input and response
+    tensors. Test points lie on a regular grid. For a surface, `test_size`
+    must be a perfect square, so 100 points give a 10 × 10 grid.
+    """
+
+    @classmethod
+    def from_spec(cls, spec: TargetSpec, **sampling) -> Self:
+        """Sample a random curve or surface over the domain on which it was constructed."""
+        return cls(
+            make_target(spec),
+            input_dim=spec.input_dim,
+            lower=spec.lower,
+            upper=spec.upper,
+            **sampling,
+        )
+
+    def __init__(
+        self,
+        target: ArrayTarget,
+        *,
+        input_dim: int,
+        lower: float,
+        upper: float,
+        batch_size: int,
+        val_size: int,
+        test_size: int,
+        validation_seed: int,
+        train_seed: int,
+        noise_std: float = 0.0,
+    ):
+        self.target = target
+        self.input_dim = input_dim
+        self.lower = lower
+        self.upper = upper
+        self.batch_size = batch_size
+        self.train_seed = train_seed
+        self.noise_std = noise_std
+
+        rng = np.random.default_rng(validation_seed)
+        self.validation = self._examples(rng.uniform(lower, upper, size=(val_size, input_dim)))
+        self.test = self._examples(self._test_grid(test_size))
+
+    def _test_grid(self, size: int) -> np.ndarray:
+        """Return equally spaced points on an interval or their Cartesian product on a square."""
+        if self.input_dim == 1:
+            return np.linspace(self.lower, self.upper, size)[:, None]
+        side = isqrt(size)
+        if not side or side**2 != size:
+            raise ValueError("bivariate test_size must be a positive perfect square")
+        grid = np.linspace(self.lower, self.upper, side)
+        return np.stack(np.meshgrid(grid, grid, indexing="ij"), axis=-1).reshape(-1, 2)
 
     def training_blocks(self, checkpoints: Sequence[int]) -> Iterator[Batch]:
         """Yield the new observations between successive checkpoints.
@@ -111,26 +95,24 @@ class SyntheticTask:
         for start, stop in pairwise((0, *checkpoints)):
             yield x[start:stop], y[start:stop]
 
-    def _sample_training_data(self, max_examples: int) -> tuple[torch.Tensor, torch.Tensor]:
+    def _sample_training_data(self, max_examples: int) -> Batch:
         """Generate the input and response tensors for one training run.
 
         Only the random draws depend on minibatch boundaries. We evaluate
         `target` in a single vectorized call over the full sample.
         """
         rng = np.random.default_rng(self.train_seed)
-        x_np = np.empty((max_examples, self.input_dim))
+        points = np.empty((max_examples, self.input_dim))
         noise = np.empty(max_examples)
         # Preserve the interleaved input/noise draws of the minibatch stream.
         for batch_start in range(0, max_examples, self.batch_size):
-            size = min(self.batch_size, max_examples - batch_start)
-            batch = slice(batch_start, batch_start + size)
-            x_np[batch] = rng.uniform(
-                self.lower,
-                self.upper,
-                size=(size, self.input_dim),
-            )
-            noise[batch] = rng.normal(0.0, self.noise_std, size=size)
+            batch = slice(batch_start, batch_start + self.batch_size)
+            points[batch] = rng.uniform(self.lower, self.upper, size=points[batch].shape)
+            noise[batch] = rng.normal(0.0, self.noise_std, size=noise[batch].shape)
+        return self._examples(points, noise)
 
-        x = torch.as_tensor(x_np, dtype=torch.get_default_dtype())
-        y = torch.as_tensor(self.target(x_np).reshape(-1) + noise, dtype=x.dtype)
-        return x, y
+    def _examples(self, points: np.ndarray, noise: np.ndarray | float = 0.0) -> Batch:
+        """Evaluate the target before rounding the points and responses to the training dtype."""
+        values = self.target(points).reshape(-1) + noise
+        dtype = torch.get_default_dtype()
+        return torch.as_tensor(points, dtype=dtype), torch.as_tensor(values, dtype=dtype)

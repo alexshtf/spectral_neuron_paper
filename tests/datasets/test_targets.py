@@ -7,12 +7,7 @@ the required properties of each curve or surface.
 import numpy as np
 import pytest
 
-from paper.datasets.synthetic import (
-    TargetSpec,
-    make_bivariate_target,
-    make_target,
-)
-from paper.datasets.synthetic.targets import random_monotone_2d, random_monotone_both_2d
+from paper.datasets.synthetic import TargetSpec, make_target
 
 # Univariate curves
 
@@ -48,15 +43,15 @@ def test_convex_target_is_convex_on_grid():
 
 def test_monotone_2d_target_is_reproducible():
     points = np.array([[-2.0, -1.0], [0.0, 0.5], [3.0, 2.0]])
-    y1 = random_monotone_2d(5, rng=np.random.default_rng(123))(points)
-    y2 = random_monotone_2d(5, rng=np.random.default_rng(123))(points)
+    y1 = make_target(TargetSpec("monotone", 5, seed=123, input_dim=2))(points)
+    y2 = make_target(TargetSpec("monotone", 5, seed=123, input_dim=2))(points)
 
     np.testing.assert_allclose(y1, y2)
 
 
 @pytest.mark.parametrize("complexity", [2, 5, 10])
 def test_monotone_2d_target_is_monotone_in_second_coordinate(complexity):
-    target = random_monotone_2d(complexity, rng=np.random.default_rng(123))
+    target = make_target(TargetSpec("monotone", complexity, seed=123, input_dim=2))
     x1, x2 = np.meshgrid(np.linspace(-4.0, 4.0, 51), np.linspace(-4.0, 4.0, 101), indexing="ij")
     values = target(np.stack((x1, x2), axis=-1))
 
@@ -65,7 +60,7 @@ def test_monotone_2d_target_is_monotone_in_second_coordinate(complexity):
 
 
 def test_monotone_2d_target_is_nonlinear_in_second_coordinate():
-    target = random_monotone_2d(10, rng=np.random.default_rng(123))
+    target = make_target(TargetSpec("monotone", 10, seed=123, input_dim=2))
     x2 = np.linspace(-4.0, 4.0, 101)
     values = target(np.column_stack((np.zeros_like(x2), x2)))
     chord = np.linspace(values[0], values[-1], values.size)
@@ -78,14 +73,14 @@ def test_monotone_2d_target_is_nonlinear_in_second_coordinate():
 
 def test_monotone_both_target_requires_enough_coefficients_for_a_cubic():
     with pytest.raises(ValueError, match="complexity >= 4"):
-        random_monotone_both_2d(3)
+        make_target(TargetSpec("monotone-both", 3, seed=123, input_dim=2))
 
 
 def test_monotone_both_target_is_reproducible_and_seed_dependent():
     points = np.random.default_rng(17).uniform(-4, 4, size=(32, 2))
-    first = make_bivariate_target(TargetSpec("monotone-both", 9, 123))(points)
-    repeated = make_bivariate_target(TargetSpec("monotone-both", 9, 123))(points)
-    different = make_bivariate_target(TargetSpec("monotone-both", 9, 124))(points)
+    first = make_target(TargetSpec("monotone-both", 9, 123, input_dim=2))(points)
+    repeated = make_target(TargetSpec("monotone-both", 9, 123, input_dim=2))(points)
+    different = make_target(TargetSpec("monotone-both", 9, 124, input_dim=2))(points)
 
     np.testing.assert_array_equal(first, repeated)
     assert not np.allclose(first, different)
@@ -93,8 +88,8 @@ def test_monotone_both_target_is_reproducible_and_seed_dependent():
 
 @pytest.mark.parametrize("complexity", [4, 5, 9, 13])
 def test_monotone_both_target_preserves_order_on_both_axes(complexity):
-    spec = TargetSpec("monotone-both", complexity, seed=123, lower=-2, upper=3)
-    target = make_bivariate_target(spec)
+    spec = TargetSpec("monotone-both", complexity, seed=123, lower=-2, upper=3, input_dim=2)
+    target = make_target(spec)
     grid = np.linspace(spec.lower, spec.upper, 101)
     points = np.stack(np.meshgrid(grid, grid, indexing="ij"), axis=-1)
     values = target(points)
@@ -108,7 +103,7 @@ def test_monotone_both_target_preserves_order_on_both_axes(complexity):
 
 
 def test_monotone_both_target_allows_both_signs_of_interaction():
-    target = random_monotone_both_2d(9, rng=np.random.default_rng(123))
+    target = make_target(TargetSpec("monotone-both", 9, seed=123, input_dim=2))
     grid = np.linspace(-4, 4, 101)
     values = target(np.stack(np.meshgrid(grid, grid, indexing="ij"), axis=-1))
     mixed = np.diff(np.diff(values, axis=0), axis=1)
@@ -119,7 +114,7 @@ def test_monotone_both_target_allows_both_signs_of_interaction():
 
 
 def test_monotone_both_target_is_c2_across_interior_knots():
-    target = random_monotone_both_2d(9, rng=np.random.default_rng(123))
+    target = make_target(TargetSpec("monotone-both", 9, seed=123, input_dim=2))
     knots = np.linspace(-4, 4, 7)[1:-1]
     h = 1e-4
     for axis in (0, 1):

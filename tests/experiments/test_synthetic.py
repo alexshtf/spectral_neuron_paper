@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 import torch
 
-from paper.datasets.synthetic import make_bivariate_task
+from paper.datasets.synthetic import SyntheticTask
 from paper.experiments import bivariate, univariate
 from paper.experiments.synthetic import (
     Profile,
@@ -122,8 +122,9 @@ def _row(
 
 
 def test_monotone_model_trains_with_finite_gradients_and_metrics():
-    task = make_bivariate_task(
+    task = SyntheticTask(
         lambda x: x[..., 0] + 2 * x[..., 1],
+        input_dim=2,
         lower=-2,
         upper=2,
         batch_size=8,

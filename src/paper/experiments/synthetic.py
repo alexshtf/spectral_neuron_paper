@@ -24,18 +24,8 @@ import numpy as np
 import pandas as pd
 from torch import nn
 
-from paper.datasets.synthetic import (
-    SyntheticTask,
-    TargetKind,
-    TargetSpec,
-    make_synthetic_task,
-    make_target,
-)
-from paper.experiments import (
-    select_learning_rates,
-    summarize_quantiles,
-    worker_pool,
-)
+from paper.datasets.synthetic import SyntheticTask, TargetKind, TargetSpec
+from paper.experiments import select_learning_rates, summarize_quantiles, worker_pool
 from paper.models import SpectralNeuron, make_seeded_model
 from paper.training import REGRESSION_OBJECTIVE, rmse, train_blocks, validate_checkpoints
 
@@ -114,6 +104,13 @@ class Profile:
         if self.train_sizes[-1] % self.batch_size:
             raise ValueError("synthetic train sizes must be divisible by batch_size")
 
+    def targets(self, kind: TargetKind, *, seed: int = 0) -> list[TargetSpec]:
+        """Choose one target at each complexity for a gallery of curves or surfaces."""
+        return [
+            TargetSpec(kind, complexity, seed, input_dim=self.input_dim)
+            for complexity in self.complexities
+        ]
+
     def runs(self) -> list[Run]:
         """Return one run per combination of target, model, noise level, rate and seeds.
 
@@ -166,12 +163,9 @@ def run_one(run: Run, *, profile: Profile) -> list[dict]:
     the validation sample, and `init_seed` for both the initial parameters
     and the training sample. This pairs runs across learning rates.
     """
-    spec = TargetSpec(run.target_kind, run.complexity, run.target_seed)
-    task = make_synthetic_task(
-        make_target(spec, input_dim=profile.input_dim),
-        input_dim=profile.input_dim,
-        lower=spec.lower,
-        upper=spec.upper,
+    spec = TargetSpec(run.target_kind, run.complexity, run.target_seed, input_dim=profile.input_dim)
+    task = SyntheticTask.from_spec(
+        spec,
         batch_size=run.batch_size,
         val_size=profile.val_size,
         test_size=profile.test_size,
@@ -216,8 +210,8 @@ def fit(
             loss=REGRESSION_OBJECTIVE.loss,
         ),
         fts.augment(checkpoint),
-        fts.augment(fts.evaluate((task.x_val, task.y_val), metrics={"val_rmse": rmse})),
-        fts.augment(fts.evaluate((task.x_test, task.y_test), metrics={"test_rmse": rmse})),
+        fts.augment(fts.evaluate(task.validation, metrics={"val_rmse": rmse})),
+        fts.augment(fts.evaluate(task.test, metrics={"test_rmse": rmse})),
     )
 
 
