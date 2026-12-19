@@ -52,7 +52,7 @@ def test_prepare_corpus_preserves_data_and_training_statistics(tmp_path):
     expected_training = expected_features[: TINY_LAYOUT.train_stop].astype(np.float64)
     np.testing.assert_allclose(corpus.feature_mean, expected_training.mean(axis=0))
     np.testing.assert_allclose(corpus.feature_scale, expected_training.std(axis=0))
-    assert corpus.layout == TINY_LAYOUT
+    assert (corpus.rows, corpus.train_stop, corpus.val_stop) == (12, 8, 10)
     assert (cache_dir / FEATURES_FILE).stat().st_size == values.shape[0] * 28 * 4
     assert (cache_dir / LABELS_FILE).stat().st_size == values.shape[0]
 

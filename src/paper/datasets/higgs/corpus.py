@@ -21,7 +21,6 @@ from paper.datasets.corpus import (
     write_corpus,
 )
 
-NUM_FEATURES = 28
 FEATURES_FILE = "features.dat"
 
 FEATURE_NAMES = (
@@ -55,6 +54,8 @@ FEATURE_NAMES = (
     "m(wwbb)",
 )
 
+NUM_FEATURES = len(FEATURE_NAMES)
+
 
 @dataclass(frozen=True)
 class HiggsLayout:
@@ -70,8 +71,6 @@ class HiggsLayout:
                 "expected 0 < train_stop < val_stop < rows; "
                 f"got {self.train_stop}, {self.val_stop}, {self.rows}"
             )
-        if self.train_stop > 2**32:
-            raise ValueError("training row indices must fit in uint32")
 
 
 OFFICIAL_LAYOUT = HiggsLayout(11_000_000, 10_000_000, 10_500_000)
@@ -172,16 +171,17 @@ class _TrainingMoments:
         self.squared_deviations = np.zeros(NUM_FEATURES)
 
     def update(self, values: np.ndarray) -> None:
-        values = np.asarray(values, dtype=np.float64)
-        batch_count = len(values)
-        batch_mean = values.mean(axis=0)
-        centered = values - batch_mean
+        # Reuse one double-precision buffer for the centered values and their squares.
+        centered = values.astype(np.float64)
+        batch_count = len(centered)
+        batch_mean = centered.mean(axis=0)
+        centered -= batch_mean
         total = self.count + batch_count
         delta = batch_mean - self.mean
 
         # The final term accounts for the difference between the two means.
         self.mean += delta * (batch_count / total)
-        self.squared_deviations += np.square(centered).sum(axis=0)
+        self.squared_deviations += np.square(centered, out=centered).sum(axis=0)
         self.squared_deviations += np.square(delta) * (self.count * batch_count / total)
         self.count = total
 
@@ -196,8 +196,6 @@ class _TrainingMoments:
 class HiggsCorpus(Corpus):
     """A reference to the cached arrays and the statistics needed to standardize them."""
 
-    cache_dir: Path
-    layout: HiggsLayout
     feature_mean: tuple[float, ...]
     feature_scale: tuple[float, ...]
 
@@ -209,7 +207,6 @@ class HiggsCorpus(Corpus):
         layout: HiggsLayout | None = None,
     ) -> HiggsCorpus:
         """Read the metadata without opening the feature and label arrays."""
-        cache_dir = Path(cache_dir)
         metadata = read_metadata(cache_dir)
         cached_layout = HiggsLayout(**metadata["layout"])
         if layout is not None and cached_layout != layout:
@@ -217,22 +214,10 @@ class HiggsCorpus(Corpus):
 
         return cls(
             cache_dir=cache_dir,
-            layout=cached_layout,
+            **metadata["layout"],
             feature_mean=tuple(metadata["feature_mean"]),
             feature_scale=tuple(metadata["feature_scale"]),
         )
-
-    @property
-    def rows(self) -> int:
-        return self.layout.rows
-
-    @property
-    def train_stop(self) -> int:
-        return self.layout.train_stop
-
-    @property
-    def val_stop(self) -> int:
-        return self.layout.val_stop
 
     def features(self) -> np.memmap:
         return self._memmap(FEATURES_FILE, np.float32, NUM_FEATURES)

@@ -110,21 +110,10 @@ def _parse_categories(chunk: pd.DataFrame) -> np.ndarray:
 class CriteoCorpus(Corpus):
     """A reference to the raw Criteo arrays and their split boundaries."""
 
-    cache_dir: Path
-    rows: int
-
     @classmethod
     def open(cls, cache_dir: Path) -> CriteoCorpus:
-        metadata = read_metadata(cache_dir)
-        return cls(cache_dir=cache_dir, rows=metadata["rows"])
-
-    @property
-    def train_stop(self) -> int:
-        return self.rows * 8 // 10
-
-    @property
-    def val_stop(self) -> int:
-        return self.rows * 9 // 10
+        rows = read_metadata(cache_dir)["rows"]
+        return cls(cache_dir, rows, train_stop=rows * 8 // 10, val_stop=rows * 9 // 10)
 
     def numerics(self) -> np.memmap:
         return self._memmap(NUMERICS_FILE, np.int32, NUM_NUMERIC_FIELDS)

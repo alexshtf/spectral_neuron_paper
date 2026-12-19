@@ -27,6 +27,7 @@ METADATA_FILE = "metadata.json"
 LABELS_FILE = "labels.dat"
 
 
+@dataclass(frozen=True)
 class Corpus:
     """A dataset with consecutive rows for training, validation and testing.
 

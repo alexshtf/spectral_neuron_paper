@@ -1,8 +1,9 @@
-"""Feature standardization for solar power and rainfall.
+"""Feature standardization for HIGGS, solar power and rainfall.
 
-Each subset of training days or stations has its own `Standardizer`.
-We use it unchanged on the validation and test sets so that no held-out
-observation contributes to the estimated means or standard deviations.
+The HIGGS training split is fixed, so all fits use the statistics saved
+in the dataset cache. For solar power and rainfall we estimate them
+separately for each sample of days or stations. In all three studies
+we use the training statistics unchanged on the validation and test sets.
 """
 
 from dataclasses import dataclass
@@ -24,10 +25,13 @@ class Standardizer:
     @classmethod
     def fit(cls, features: np.ndarray) -> Standardizer:
         mean = features.mean(axis=0, dtype=np.float64)
-        scale = features.std(axis=0, dtype=np.float64)
+        scale = features.std(axis=0, dtype=np.float64, mean=mean[None, :])
         # Center constant columns without dividing by zero.
         scale[scale == 0] = 1
         return cls(mean, scale)
 
     def transform(self, features: np.ndarray) -> np.ndarray:
-        return (features - self.mean) / self.scale
+        # Subtraction makes a copy even when features is a view of a memory map.
+        centered = features - self.mean
+        centered /= self.scale
+        return centered
