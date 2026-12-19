@@ -116,7 +116,13 @@ def select_evaluation_runs[T: ModelSpec](
     evaluation_seeds: SeedGrid,
     specs: Sequence[T],
 ) -> tuple[Run[T], ...]:
-    """Share a trajectory across all budgets that selected the same learning rate."""
+    """Share a trajectory across budgets that selected the same learning rate.
+
+    For example, if budgets 10, 20 and 30 select rates A, B and A, each
+    evaluation seed pair needs two runs. Measure A at 10 and 30 and B
+    at 20. The first 10 examples of the longer A run reproduce the fit
+    we would get by training A separately to 10.
+    """
     models = {(spec.variant, spec.dim): spec for spec in specs}
     rates = select_learning_rates(
         tuning, curve_columns=CURVE_COLUMNS, validation_metric=BINARY_OBJECTIVE.validation_metric
@@ -198,7 +204,12 @@ class Run[T]:
 
 @dataclass(frozen=True)
 class ModelSpec:
-    """A model family and its reference spectral dimension, zero for a baseline."""
+    """A model family and its reference spectral dimension, zero for a baseline.
+
+    Dataset subclasses list the baselines that run once and the variants
+    that scale with dimension. The same lists determine the command-line
+    choices, the models to construct and the rows expected in a saved grid.
+    """
 
     variant: str
     dim: int = 0

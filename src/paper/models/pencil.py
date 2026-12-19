@@ -1,8 +1,17 @@
 """Represent a symmetric pencil using one packed row per coefficient.
 
-init_pencil_ gives the selected eigenvalue an initial gap. The embedding
-lets a model sum coefficients in packed form and expand only the resulting
-matrix, saving work for both dense and sparse inputs.
+For example, the three coordinates (a, b, c) represent the matrix
+
+    [[a,    b/√2],
+     [b/√2, c   ]].
+
+The two off-diagonal entries together contribute b² to the squared
+Frobenius norm. SymmetricEmbedding applies the same convention in any
+dimension. Because the map is linear, we can sum the packed coefficients
+of A₀ + x₁ A₁ + ⋯ + xₙ Aₙ and expand just one matrix per example.
+
+init_pencil_ chooses the initial coefficients so the selected eigenvalue
+is separated from its neighbors throughout the input box.
 """
 
 from math import isfinite, sqrt
@@ -22,11 +31,24 @@ def init_pencil_(
     init_radius: float,
     n_monotone: int = 0,
 ) -> None:
-    """Pack a rotated, gapped intercept and diagonal, jittered features.
+    """Initialize the selected eigenvalue with a gap of at least 1/2.
 
-    A diagonal jitter of size at most 1/(4 R fan_in) changes each eigenvalue
-    by at most 1/4 on the radius-R box, after removing the scalar shift.
-    The monotone tail stores the diagonal of its Gram factor.
+    In a random orthonormal basis the intercept has eigenvalue zero at
+    eig_idx, −1 below it and +1 above it. Adding a scalar multiple of the
+    identity shifts every eigenvalue equally, preserving the unit gap.
+
+    Let n = fan_in, R = init_radius and b = 1/√n. Each feature starts as
+    a scalar identity plus diagonal jitter. The scalar is uniform on
+    [−b, b] for a free coefficient and [b/2, b] for a monotone one.
+    For a monotone feature each diagonal entry stays positive after
+    jitter. Its square root initializes the corresponding diagonal
+    entry of the trainable lower-triangular factor.
+
+    Each jitter entry is uniform on [−h, h] with h = 1/(4 n max(5, R)).
+    With n active terms of magnitude |xᵢ| ≤ R, their combined jitter has
+    operator norm at most n R h ≤ 1/4. Each eigenvalue can therefore
+    move by at most 1/4 relative to the common shift. Even if two move
+    toward each other, the selected gap is at least 1 − 2(1/4) = 1/2.
     """
     if not isfinite(init_radius) or init_radius <= 0:
         raise ValueError("init_radius must be finite and positive")

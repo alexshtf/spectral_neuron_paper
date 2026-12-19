@@ -1,4 +1,12 @@
-"""Seeded initialization and parameter counts for capacity-matched models."""
+"""Match baseline capacities to a spectral dimension d.
+
+A symmetric coefficient has p = d(d+1)/2 trainable entries. For HIGGS
+we match the whole network to the spectral model, including its intercept.
+For Criteo we match the cost of each vocabulary entry. The factorization
+machine uses one linear weight and p − 1 latent factors per ID. Its single
+bias and the spectral model's p-entry intercept account for the remaining
+difference in total size.
+"""
 
 from bisect import bisect_left
 from collections.abc import Callable

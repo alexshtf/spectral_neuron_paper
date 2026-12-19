@@ -3,6 +3,13 @@
 The linear baseline has one capacity. Each spectral matrix dimension sets
 a parameter budget for one-, two- and three-hidden-layer MLPs. The summary
 includes their actual counts because hidden widths must be integers.
+
+Inspect the models in a profile without opening the dataset.
+
+>>> from paper.experiments.higgs_scaling import HiggsModelSpec, PROFILES
+>>> spectral = HiggsModelSpec.grid(PROFILES["small"], variant="spectral")
+>>> [spec.dim for spec in spectral]
+[3, 7]
 """
 
 from functools import partial

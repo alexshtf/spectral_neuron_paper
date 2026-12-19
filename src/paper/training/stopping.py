@@ -1,4 +1,14 @@
-"""Validation and early stopping after blocks of complete epochs."""
+"""Decide when to stop training and which model to restore.
+
+Suppose validation loss falls from 0.30000 to 0.29999 with min_delta
+set to 0.0001. The new model is the best so far, yet this small change
+still costs one check of patience.
+
+FitStream's early_stop sees every check and compares the score with
+the one at the last patience reset. The best_model tracker sees only
+finite scores and replaces its one snapshot on any strict improvement.
+Even the check that ends training can supply the model we restore.
+"""
 
 from itertools import islice
 from math import ceil, isfinite
@@ -27,8 +37,9 @@ def fit_until_plateau(
     """Train until validation stalls and restore the model with the lowest finite score.
 
     Choose the smallest whole number of epochs covering min_steps_per_check.
-    Only improvements larger than min_delta reset patience. Even a smaller
-    improvement can replace the best snapshot used for the final test.
+    Stop at the patience limit or max_checks, whichever comes first.
+    best_epoch identifies the earliest finite minimum. epochs_trained
+    and steps_trained include the work done after that minimum.
     """
     metric = objective.validation_metric
     steps_per_epoch = ceil(len(task.features) / task.batch_size)
@@ -69,8 +80,10 @@ def epoch_checkpoints(
 ):
     """Yield one event per block of complete epochs, including short final batches.
 
-    Fixed tensors use FitStream's epoch counter. A resampled task creates
-    its labels on demand, so count the examples in each block instead.
+    NIST reuses fixed tensors, so we take the last epoch_stream event
+    from each block of epochs. Rainfall draws new threshold queries
+    in each batch. For such tasks we give train_events the equivalent
+    cumulative example counts so the task controls the sampling.
     """
     if isinstance(task, TensorTask):
         epochs = fts.epoch_stream(
@@ -96,7 +109,12 @@ def epoch_checkpoints(
 
 
 def _finite_snapshots(metric: str):
-    """Pass only finite scores to FitStream's best_model tracker."""
+    """Filter scores for snapshotting after early_stop has seen every check.
+
+    With a finite reference score, NaN and positive infinity consume
+    patience. Neither can replace a saved model. The reducer in
+    _restore_best retains the last valid snapshot across such checks.
+    """
     best_model = fts.best_model(metric)
 
     def snapshot(event):

@@ -1,4 +1,17 @@
-"""Dense spectral neurons, smooth min-max networks and ReLU baselines."""
+"""Dense scalar predictors with features on the last axis.
+
+For two batches of four points, a spectral neuron constructs eight
+matrices and returns eight scalar predictions.
+
+>>> import torch
+>>> from paper.models import SpectralNeuron, make_seeded_model
+>>> model = make_seeded_model(SpectralNeuron, num_features=2, dim=5, n_monotone=2, seed=7)
+>>> x = torch.zeros(2, 4, 2)
+>>> model.pencil(x).shape
+torch.Size([2, 4, 5, 5])
+>>> model(x).shape
+torch.Size([2, 4])
+"""
 
 import torch
 from torch import nn
@@ -7,20 +20,22 @@ from .pencil import SymmetricEmbedding, init_pencil_, resolve_eig_idx, symmetric
 
 
 class SpectralNeuron(nn.Module):
-    """A dense spectral neuron with PSD coefficients on trailing features.
+    """Return one ordered eigenvalue per input of shape (..., num_features).
 
-    The last ``n_monotone`` coefficients are A = L L^T, where the learned
-    coordinates are the raw lower-triangular entries of L, including its
-    unconstrained diagonal. A0 and preceding feature coefficients are freely
-    symmetric. Each factor starts diagonal at the entrywise square roots of
-    the positive feature diagonal. Its entire lower triangle is trainable.
+    The output preserves all leading dimensions. The last n_monotone
+    features have a nondecreasing effect on the prediction.
 
-    A0 starts in a random orthogonal basis and each feature starts diagonal.
-    The selected gap stays at least 1/2 on ``|x_i| <= init_radius`` initially.
-    For dim = 1 the model is affine.
+    The intercept and free features each learn a packed symmetric matrix.
+    For the last n_monotone features we learn a lower triangle L, including
+    its diagonal, and pack the Gram matrix L L^T. Both representations use
+    d(d+1)/2 parameters per coefficient. Increasing a constrained input
+    adds a positive semidefinite matrix, so every ordered eigenvalue is
+    nondecreasing in that input.
 
-    Inputs have shape ``(..., num_features)``. Outputs preserve the leading
-    shape. The selected eigenvalue can be nonsmooth at crossings during training.
+    Use coefficient_matrices() to inspect the intercept and feature matrices
+    in either representation. For dim = 1 the model is affine. In larger
+    dimensions init_pencil_ separates the selected eigenvalue at initialization,
+    but eigenvalue crossings during training can make the output nonsmooth.
     """
 
     def __init__(

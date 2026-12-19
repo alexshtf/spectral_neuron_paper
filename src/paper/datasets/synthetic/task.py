@@ -1,4 +1,15 @@
-"""Sample training inputs and prepare fixed validation and test sets."""
+"""Draw training examples in minibatch order and evaluate the target in bulk.
+
+For a given seed and batch size, increasing the number of full batches
+should preserve the earlier ones. We draw each batch of inputs and then
+its label noise, even when the noise scale is zero. Drawing all inputs
+first would move the start of the noise sequence whenever the training
+budget changed.
+
+Once the draws are complete, we evaluate the NumPy target once for the
+whole budget. FitStream then yields the resulting tensors in draw order.
+Validation and test tensors stay fixed across checkpoints.
+"""
 
 from collections.abc import Iterator
 from dataclasses import dataclass

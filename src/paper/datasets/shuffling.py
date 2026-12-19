@@ -1,4 +1,10 @@
-"""Cached training permutations and minibatches spanning epoch boundaries."""
+"""Read HIGGS and Criteo minibatches from a continuous stream of permutations.
+
+An epoch boundary can fall inside a batch. We take the remaining rows
+from that epoch and continue into the next one before sorting the batch
+by row ID. Sorting improves locality in the memory maps while preserving
+which examples contribute to each optimizer update.
+"""
 
 from collections.abc import Iterator
 from dataclasses import dataclass

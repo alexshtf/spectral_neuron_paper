@@ -1,9 +1,15 @@
 """Choose learning rates on validation data and audit the saved experiments.
 
 Each curve point (for example, a model at a fixed dimension and training
-budget) gets one rate shared across seeds. Scaling and sample-efficiency
-experiments record both the search and the subsequent evaluation fits, so
-we can reconstruct the decision from the saved rows before plotting.
+budget) gets one rate shared across seeds. We minimize the median
+validation score. A failed seed disqualifies its rate so an unstable
+candidate cannot win by dropping its worst trials. Ties go to the lower
+rate.
+
+Synthetic experiments keep the selected rows from their checkpoint
+histories. Scaling and sample-efficiency experiments retrain at the
+chosen rates. TuningGrid reconstructs that choice from the saved search
+and checks the evaluation rows against it before reporting test scores.
 """
 
 import warnings
@@ -110,9 +116,10 @@ def select_learning_rates(
     curve_columns: Sequence[str],
     validation_metric: str,
 ) -> pd.DataFrame:
-    """Minimize the median validation metric across seeds at each curve point.
+    """Return the winning rate and median score for each group in curve_columns.
 
-    A nonfinite score on any seed rules out that rate. Ties favor the lower rate.
+    A rate is eligible only if every validation score is finite. Raise
+    ValueError if a curve point has no eligible rate.
     """
     if tuning.empty:
         raise ValueError("tuning results must not be empty")

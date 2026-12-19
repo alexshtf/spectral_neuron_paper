@@ -160,7 +160,14 @@ def fit(
 
 @dataclass(frozen=True)
 class RunGrid:
-    """Iterate over the profile's Cartesian product without materializing every run."""
+    """Generate one trajectory per combination of profile settings.
+
+    FitSpec pairs the target family and model constraint. Crossing those
+    pairs with the same target seeds, initialization seeds, dimensions,
+    complexities, noise levels and rates lets us compare models on the
+    same draws. Training budgets are checkpoints within a run, so adding
+    a budget adds a measurement to each trajectory.
+    """
 
     profile: Profile
 

@@ -1,4 +1,13 @@
-"""FitStream training events and evaluation at exact example budgets."""
+"""Train once and observe the live model at exact example budgets.
+
+For checkpoints (100, 300), train_events processes 100 examples, yields,
+then processes 200 more with the same optimizer state. Both events refer
+to the same mutable model. Use fts.pipe to evaluate it before the stream
+advances, or fts.best_model to keep a snapshot for later use.
+
+For fixed evaluation tensors use fts.evaluate. For a split too large to
+hold in memory, evaluate_on opens a fresh batch iterator at each check.
+"""
 
 from collections.abc import Iterator, Sequence
 from itertools import pairwise
@@ -22,9 +31,10 @@ def train_events(
 ) -> Iterator[fts.Event]:
     """Yield the live model after each cumulative example budget.
 
-    One iterator and one set of optimizer states span all checkpoints.
+    Checkpoints count examples from the start of training. Each must
+    fall on a batch boundary, allowing a short final batch. In each event
     step counts optimizer updates, train_size counts examples and
-    train_seconds excludes time spent evaluating suspended events.
+    train_seconds excludes time spent evaluating the suspended stream.
     """
     optimizers = tuple(_adam_optimizers(model, lr=lr))
     batches = task.train_batches(checkpoints[-1])

@@ -4,6 +4,11 @@ A shell is a range of absolute perturbation sizes. Each cell shows the
 distribution of the fraction of the bound used in one shell and one
 feature. The curves overlay matrix dimensions and the vertical line at
 one marks equality in the bound.
+
+We pool counts within each run and shell, divide by the number of
+defined ratios there, then average the resulting probabilities across
+runs. This gives each contributing run equal weight even when the shell
+contains different numbers of observations across runs.
 """
 
 from itertools import cycle
@@ -25,7 +30,7 @@ def plot_higgs_deviation_shell_grid(
     feature_column_width_mm: float = 24.0,
     shell_row_height_mm: float = 18.0,
 ) -> Figure:
-    """Plot per-run histograms in two stacked grids of feature columns.
+    """Plot mean histograms in two stacked grids of feature columns.
 
     Each shell combines the same number of consecutive magnitude bins.
     Cell dimensions are physical sizes in millimeters for the paper figure.
