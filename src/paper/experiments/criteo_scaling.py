@@ -19,9 +19,9 @@ import numpy as np
 import pandas as pd
 from torch import nn
 
-from paper.datasets import ShuffledEpochs
 from paper.datasets.criteo import (
     NUM_FIELDS,
+    CriteoCorpus,
     CriteoTask,
     EncodedData,
     PreprocessingKind,
@@ -89,7 +89,7 @@ def run_profile(
         min_count=profile.min_count,
         progress=progress,
     )
-    orders = profile.prepare_orders(corpus)
+    profile.prepare_orders(corpus)
     encoded_data: dict[PreprocessingKind, EncodedData] = {
         kind: prepare_encoded_data(
             corpus,
@@ -102,7 +102,7 @@ def run_profile(
     return scaling.run_grid(
         profile,
         specs,
-        partial(prepare_run, encoded=encoded_data, orders=orders, batch_size=profile.batch_size),
+        partial(prepare_run, corpus=corpus, encoded=encoded_data, batch_size=profile.batch_size),
         train_pool_size=corpus.train_stop,
         workers=workers,
         progress=progress,
@@ -113,13 +113,13 @@ def prepare_run(
     run: Run,
     *,
     encoded: dict[PreprocessingKind, EncodedData],
-    orders: dict[int, ShuffledEpochs],
+    corpus: CriteoCorpus,
     batch_size: int,
 ) -> tuple[CriteoTask, nn.Module]:
     """Return the task with the requested encoding and a classifier sized for its vocabulary."""
     spec = CriteoModelSpec(run.model, run.dim)
     data = encoded[spec.preprocessing]
-    task = CriteoTask(data, orders[run.data_seed], batch_size)
+    task = CriteoTask(corpus, run.data_seed, batch_size, data)
     model = make_seeded_model(spec.make_model, data.num_features, seed=run.init_seed)
     return task, model
 

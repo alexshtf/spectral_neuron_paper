@@ -7,16 +7,21 @@ mapping to share the data while reading different minibatches.
 
 import json
 import sys
+from abc import ABC, abstractmethod
+from collections.abc import Iterator
 from compression import zstd
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
+import torch
 from tqdm import tqdm
 
-from .shuffling import ShuffledEpochs
+from paper.training import Batch
+
+from .shuffling import ShuffledEpochs, batch_slices
 
 METADATA_FILE = "metadata.json"
 LABELS_FILE = "labels.dat"
@@ -46,6 +51,44 @@ class Corpus:
     def shuffled_epochs(self, seed: int) -> ShuffledEpochs:
         """Return the sequence of training row permutations determined by `seed`."""
         return ShuffledEpochs(self.cache_dir, self.train_stop, seed)
+
+
+@dataclass(frozen=True)
+class CorpusTask[T: Corpus](ABC):
+    """Read shuffled training rows and sequential validation and test rows.
+
+    All three splits use the same labels and row numbering as the source
+    file. Subclasses supply the model inputs for a slice or a batch of
+    shuffled row indices.
+    """
+
+    corpus: T
+    data_seed: int
+    batch_size: int
+
+    def train_batches(self, max_examples: int) -> Iterator[Batch]:
+        order = self.corpus.shuffled_epochs(self.data_seed)
+        return self._batches(order.batches(max_examples, self.batch_size))
+
+    def val_batches(self) -> Iterator[Batch]:
+        return self._batches(
+            batch_slices(self.corpus.train_stop, self.corpus.val_stop, self.batch_size)
+        )
+
+    def test_batches(self) -> Iterator[Batch]:
+        return self._batches(batch_slices(self.corpus.val_stop, self.corpus.rows, self.batch_size))
+
+    def _batches(self, indices) -> Iterator[Batch]:
+        labels = self.corpus.labels()
+        for rows in indices:
+            yield *self._inputs(rows), torch.from_numpy(labels[rows].astype(np.float32))
+
+    @abstractmethod
+    def _inputs(self, rows: slice | np.ndarray) -> tuple[torch.Tensor, ...]: ...
+
+    def __getstate__(self):
+        # Workers reopen the arrays locally. Pickling a memory map would copy its contents.
+        return {field.name: getattr(self, field.name) for field in fields(self)}
 
 
 def default_cache_dir(raw_path: Path) -> Path:

@@ -27,7 +27,7 @@ from .corpus import (
     CriteoCorpus,
     prepare_corpus,
 )
-from .encoding import EncodedData, load_encoded, prepare_encoded_data
+from .encoding import EncodedData, prepare_encoded_data
 from .preprocessing import (
     BucketPreprocessor,
     HybridPreprocessor,
@@ -49,7 +49,6 @@ __all__ = [
     "HybridPreprocessor",
     "PreprocessingKind",
     "fit_preprocessors",
-    "load_encoded",
     "load_preprocessor",
     "prepare_corpus",
     "prepare_encoded_data",

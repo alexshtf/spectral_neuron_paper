@@ -1,69 +1,39 @@
 """Minibatches of Criteo impressions for sparse classifiers.
 
-Both encodings supply an integer tensor of feature IDs with shape
-`(n, 39)` and a vector of `n` click labels. The hybrid encoding adds
-a weight tensor of shape `(n, 39)`. The bucket encoding has implicit
-unit weights.
+Each impression activates one feature per field. Both encodings supply
+an integer tensor of embedding indices of shape `(n, 39)` and a vector
+of `n` click labels. The hybrid encoding also supplies one weight per
+index. All weights in the bucket encoding are implicitly one.
 """
 
-from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import cached_property
 
 import numpy as np
 import torch
 
-from paper.datasets import ShuffledEpochs
-from paper.datasets.shuffling import batch_slices
-from paper.training import Batch
+from paper.datasets.corpus import CorpusTask
 
-from .encoding import EncodedData, EncodedSplit, load_encoded
+from .corpus import NUM_NUMERIC_FIELDS, CriteoCorpus
+from .encoding import EncodedData
 
 
 @dataclass(frozen=True)
-class CriteoTask:
-    """The encoded impressions, training order and batch size for one fit.
+class CriteoTask(CorpusTask[CriteoCorpus]):
+    """A sample of impressions represented with a fixed feature encoding."""
 
-    Validation and test rows occupy consecutive ranges of the same
-    arrays, which remain open across checkpoints.
-    """
+    encoding: EncodedData
 
-    data: EncodedData
-    order: ShuffledEpochs
-    batch_size: int
+    def _inputs(self, rows):
+        ids, numeric_weights = self.arrays
+        indices = torch.from_numpy(ids[rows] + self.encoding.field_offsets)
+        if numeric_weights is None:
+            return (indices,)
 
-    def train_batches(self, max_examples: int) -> Iterator[Batch]:
-        train = load_encoded(self.data.train_path)
-        for rows in self.order.batches(max_examples, self.batch_size):
-            yield self._batch(train, rows)
-
-    def val_batches(self) -> Iterator[Batch]:
-        for rows in batch_slices(0, self.data.validation_rows, self.batch_size):
-            yield self._batch(self.holdout, rows)
-
-    def test_batches(self) -> Iterator[Batch]:
-        for rows in batch_slices(
-            self.data.validation_rows, len(self.holdout.labels), self.batch_size
-        ):
-            yield self._batch(self.holdout, rows)
-
-    def _batch(
-        self,
-        split: EncodedSplit,
-        rows: slice | np.ndarray,
-    ) -> Batch:
-        """Convert each field's IDs to 32-bit indices into the shared embedding table."""
-        ids = np.asarray(split.feature_ids[rows], dtype=np.int32)
-        ids += self.offsets
-        labels = torch.from_numpy(split.labels[rows].astype(np.float32))
-        if split.feature_values is None:
-            return torch.from_numpy(ids), labels
-        return torch.from_numpy(ids), torch.from_numpy(split.feature_values[rows]), labels
+        weights = np.ones(indices.shape, dtype=np.float32)
+        weights[:, :NUM_NUMERIC_FIELDS] = numeric_weights[rows]
+        return indices, torch.from_numpy(weights)
 
     @cached_property
-    def holdout(self) -> EncodedSplit:
-        return load_encoded(self.data.holdout_path)
-
-    @cached_property
-    def offsets(self) -> np.ndarray:
-        return np.asarray(self.data.field_offsets, dtype=np.int32)
+    def arrays(self):
+        return self.encoding.arrays()

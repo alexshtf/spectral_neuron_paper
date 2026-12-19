@@ -201,29 +201,26 @@ class Preprocessor(ABC):
     categorical_vocabularies: tuple[np.ndarray, ...]
 
     def encode(self, numerics: np.ndarray, categoricals: np.ndarray) -> FeatureArrays:
-        """Return embedding indices and optional weights for a batch of impressions.
+        """Return field-local IDs and optional numeric weights for a batch of impressions.
 
-        For inputs of shapes `(..., 13)` and `(..., 26)`, the indices have
-        shape `(..., 39)`, with the numeric fields first. The second result is
-        an array of weights of the same shape for the hybrid encoding and
-        `None` for the bucket encoding.
+        For inputs of shapes `(..., 13)` and `(..., 26)`, the IDs have
+        shape `(..., 39)`, with the numeric fields first. The hybrid
+        encoding also returns weights of shape `(..., 13)`. The bucket
+        encoding returns `None` for the weights.
         """
         ids = np.empty((*numerics.shape[:-1], NUM_FIELDS), dtype=np.int32)
-        offsets = self.field_offsets
-        weights = self.encode_numeric(
-            numerics, ids[..., :NUM_NUMERIC_FIELDS], offsets[:NUM_NUMERIC_FIELDS]
-        )
+        weights = self.encode_numeric(numerics, ids[..., :NUM_NUMERIC_FIELDS])
         for i, vocabulary in enumerate(self.categorical_vocabularies):
             field = i + NUM_NUMERIC_FIELDS
             values = categoricals[..., i]
             positions, known = _lookup_vocabulary(values, vocabulary)
             local = np.where(known, positions + 2, 1)
-            ids[..., field] = offsets[field] + np.where(values == 0, 0, local)
+            ids[..., field] = np.where(values == 0, 0, local)
         return ids, weights
 
     @abstractmethod
-    def encode_numeric(self, values, ids, offsets) -> np.ndarray | None:
-        """Fill `ids` and return the weights for all fields, or `None` for unit weights."""
+    def encode_numeric(self, values, ids) -> np.ndarray | None:
+        """Fill `ids` and return the numeric weights, or `None` for unit weights."""
 
     @property
     def num_features(self) -> int:
@@ -259,12 +256,11 @@ class BucketPreprocessor(Preprocessor):
     categorical_vocabularies: tuple[np.ndarray, ...]
     kind: ClassVar[PreprocessingKind] = "bucket"
 
-    def encode_numeric(self, values, ids, offsets):
+    def encode_numeric(self, values, ids):
         buckets = _bucket_numeric(values)
         known = (self.numeric_minimums <= buckets) & (buckets <= self.numeric_maximums)
         local = np.where(known, buckets - self.numeric_minimums + 2, 1)
-        ids[:] = offsets + np.where(values == MISSING_NUMERIC, 0, local)
-        return None
+        ids[:] = np.where(values == MISSING_NUMERIC, 0, local)
 
     @property
     def numeric_sizes(self):
@@ -312,8 +308,8 @@ class HybridPreprocessor(Preprocessor):
     positive_scale: np.ndarray
     kind: ClassVar[PreprocessingKind] = "hybrid"
 
-    def encode_numeric(self, values, ids, offsets):
-        weights = np.ones((*values.shape[:-1], NUM_FIELDS), dtype=np.float32)
+    def encode_numeric(self, values, ids):
+        weights = np.ones(values.shape, dtype=np.float32)
         for i, vocabulary in enumerate(self.negative_values):
             x = values[..., i]
             positions, known = _lookup_vocabulary(x, vocabulary)
@@ -322,7 +318,7 @@ class HybridPreprocessor(Preprocessor):
             local[x == 0] = 1
             positive = x > 0
             local[positive] = 3 + len(vocabulary)
-            ids[..., i] = offsets[i] + local
+            ids[..., i] = local
             weights[..., i][positive] = (
                 np.log1p(x[positive]) - self.positive_mean[i]
             ) / self.positive_scale[i]

@@ -305,9 +305,12 @@ and the final 10% for test. Its 13 numeric and 26 categorical fields are fitted
 on a reproducible sample of the training split. Categorical values receive
 exact field-local IDs. Numeric fields use either buckets or a hybrid continuous
 representation. Each preprocessing directory stores the fitted parameters in
-`parameters.pkl.zstd`. If you have a cache from before the package reorganization,
-the next run refits those parameters from the same seeded sample and reuses
-the corpus, permutations and encoded arrays.
+`parameters.pkl.zstd`. The `encoded/` directory contains the feature IDs in
+source order and, for the hybrid encoding, the 13 numeric weights per row.
+If you have separate `train/` and `holdout/` caches, the next run rebuilds
+the encoded arrays automatically. It reuses the raw corpus, permutations and
+fitted parameters. Once the new cache is ready, the old directories can be
+removed to reclaim disk space.
 
 Use the sanity profile to check data preparation and training. The robustness
 experiment reads the selected rates from HIGGS scaling in the same directory.

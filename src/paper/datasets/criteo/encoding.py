@@ -1,158 +1,86 @@
-"""Storage of encoded Criteo impressions.
+"""Memory-mapped Criteo features in the same row order as the raw impressions.
 
-We number feature IDs separately within each field so they fit in 16 bits.
-For example, two categorical fields can each use ID 2 for their first
-known category. When reading a batch, `CriteoTask` adds the offset of
-each field to recover the distinct indices into the shared embedding
-table.
+Each field has its own vocabulary. For instance, ID 2 in two different
+fields refers to two different features. These local IDs fit in 16 bits.
+When preparing a minibatch, `CriteoTask` adds each field's offset to
+obtain distinct indices into a single embedding table.
+
+The hybrid encoding requires a weight only for the 13 numeric fields.
+Categorical features always have unit weight. Both encodings share the
+original label array and the same split boundaries.
 """
 
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import NamedTuple
 
 import numpy as np
 
 from paper.datasets.corpus import Progress
 from paper.datasets.shuffling import batch_slices
+from paper.io import atomic_path
 
-from .corpus import NUM_FIELDS, CriteoCorpus, exclusive_lock
+from .corpus import NUM_FIELDS, NUM_NUMERIC_FIELDS, CriteoCorpus, exclusive_lock
 from .preprocessing import Preprocessor, load_preprocessor
-
-ENCODED_CHUNK_SIZE = 2**18
-FEATURE_ID_DTYPE = np.dtype(np.uint16)
 
 
 def prepare_encoded_data(
     corpus: CriteoCorpus,
     preprocessor_path: Path,
     *,
-    chunk_size: int = ENCODED_CHUNK_SIZE,
+    chunk_size: int = 2**18,
     progress: bool = False,
 ) -> EncodedData:
-    """Encode the corpus in chunks and return the locations of the saved arrays.
-
-    Validation and test rows are consecutive in the source file. We store
-    them together and record the number of validation rows so that the
-    task can read either set independently.
-    """
+    """Apply a fitted encoding in chunks and reuse the arrays on subsequent runs."""
     if chunk_size <= 0:
-        raise ValueError(f"chunk_size must be positive; got {chunk_size}")
-
+        raise ValueError("chunk_size must be positive")
     preprocessor = load_preprocessor(preprocessor_path)
-    if preprocessor.num_features > np.iinfo(np.int32).max:
-        raise ValueError("encoded feature ids do not fit in int32")
-    if np.any(preprocessor.field_sizes > np.iinfo(FEATURE_ID_DTYPE).max + 1):
-        raise ValueError("per-field feature ids do not fit in uint16")
+    path = preprocessor_path.parent / "encoded"
+    report = Progress(progress)
+    description = f"Encoding {preprocessor.kind}"
+    with exclusive_lock(path.parent / ".encoded.lock"):
+        if path.exists():
+            report.cached(description, corpus.rows)
+        else:
+            with atomic_path(path) as tmp, report.rows(description, corpus.rows) as bar:
+                tmp.mkdir()
+                _encode(corpus, preprocessor, tmp, chunk_size, bar)
+    return EncodedData(path, preprocessor.num_features, preprocessor.field_offsets)
 
-    root = preprocessor_path.parent
-    encoder = _SplitEncoder(corpus, preprocessor, chunk_size, Progress(progress))
-    return EncodedData(
-        num_features=preprocessor.num_features,
-        field_offsets=tuple(map(int, preprocessor.field_offsets)),
-        train_path=encoder.prepare(root / "train", range(corpus.train_stop)),
-        holdout_path=encoder.prepare(root / "holdout", range(corpus.train_stop, corpus.rows)),
-        validation_rows=corpus.val_stop - corpus.train_stop,
+
+def _encode(corpus: CriteoCorpus, preprocessor: Preprocessor, path: Path, chunk_size: int, bar):
+    """Write local IDs and, for the hybrid encoding, numeric weights in source order."""
+    if np.any(preprocessor.field_sizes > np.iinfo(np.uint16).max + 1):
+        raise ValueError("per-field feature IDs do not fit in uint16")
+
+    numerics, categories = corpus.numerics(), corpus.categoricals()
+    ids = np.lib.format.open_memmap(
+        path / "ids.npy", mode="w+", dtype=np.uint16, shape=(corpus.rows, NUM_FIELDS)
     )
+    weights = None
+    if preprocessor.kind == "hybrid":
+        weights = np.lib.format.open_memmap(
+            path / "weights.npy",
+            mode="w+",
+            dtype=np.float32,
+            shape=(corpus.rows, NUM_NUMERIC_FIELDS),
+        )
+    for rows in batch_slices(0, corpus.rows, chunk_size):
+        ids[rows], values = preprocessor.encode(numerics[rows], categories[rows])
+        if weights is not None:
+            weights[rows] = values
+        bar.update(rows.stop - rows.start)
 
 
 @dataclass(frozen=True)
 class EncodedData:
-    """The encoded files and their layout for one choice of preprocessing.
+    """The location of one encoding and the layout of its embedding table."""
 
-    `num_features` is the total number of rows in the embedding table.
-    For field `i`, `field_offsets[i]` gives the first row assigned to it.
-    """
-
+    path: Path
     num_features: int
-    field_offsets: tuple[int, ...]
-    train_path: Path
-    holdout_path: Path
-    validation_rows: int
+    field_offsets: np.ndarray
 
-
-@dataclass(frozen=True)
-class _SplitEncoder:
-    """An encoder that applies a fitted preprocessor to a contiguous range of impressions."""
-
-    corpus: CriteoCorpus
-    preprocessor: Preprocessor
-    chunk_size: int
-    report: Progress
-
-    def prepare(self, path: Path, rows: range) -> Path:
-        """Return the directory containing the encoded rows, reusing it if it already exists."""
-        description = f"Encoding {self.preprocessor.kind} {path.name}"
-        with exclusive_lock(path.with_name(f".{path.name}.lock")):
-            if path.exists():
-                self.report.cached(description, len(rows))
-            else:
-                with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
-                    self._write(Path(tmp), rows, description)
-                    Path(tmp).replace(path)
-        return path
-
-    def _write(self, path: Path, rows: range, description: str) -> None:
-        numerics = self.corpus.numerics()
-        categoricals = self.corpus.categoricals()
-        labels = self.corpus.labels()
-        offsets = self.preprocessor.field_offsets
-        feature_ids, feature_values, encoded_labels = self._allocate(path, len(rows))
-
-        with self.report.rows(description, len(rows)) as bar:
-            for dest in batch_slices(0, len(rows), self.chunk_size):
-                source = slice(rows.start + dest.start, rows.start + dest.stop)
-                ids, weights = self.preprocessor.encode(numerics[source], categoricals[source])
-                # The cache uses a separate zero-based ID space for each field.
-                feature_ids[dest] = ids - offsets
-                if feature_values is not None:
-                    feature_values[dest] = weights
-                encoded_labels[dest] = labels[source]
-                bar.update(dest.stop - dest.start)
-
-        for output in (feature_ids, feature_values, encoded_labels):
-            if output is not None:
-                output.flush()
-
-    def _allocate(self, path: Path, row_count: int):
-        """Allocate the arrays for one set of impressions.
-
-        Only the hybrid encoding needs a file for feature weights. In the
-        bucket encoding all weights are one.
-        """
-        shape = (row_count, NUM_FIELDS)
-        ids = np.lib.format.open_memmap(
-            path / "feature_ids.npy", mode="w+", dtype=FEATURE_ID_DTYPE, shape=shape
-        )
-        weights = None
-        if self.preprocessor.kind == "hybrid":
-            weights = np.lib.format.open_memmap(
-                path / "feature_values.npy", mode="w+", dtype=np.float32, shape=shape
-            )
-        labels = np.lib.format.open_memmap(
-            path / "labels.npy", mode="w+", dtype=np.uint8, shape=(row_count,)
-        )
-        return ids, weights, labels
-
-
-def load_encoded(path: Path) -> EncodedSplit:
-    """Open the arrays in copy-on-write mode so tensor operations leave the files intact."""
-    values_path = path / "feature_values.npy"
-    return EncodedSplit(
-        feature_ids=np.load(path / "feature_ids.npy", mmap_mode="c", allow_pickle=False),
-        feature_values=(
-            np.load(values_path, mmap_mode="c", allow_pickle=False)
-            if values_path.exists()
-            else None
-        ),
-        labels=np.load(path / "labels.npy", mmap_mode="c", allow_pickle=False),
-    )
-
-
-class EncodedSplit(NamedTuple):
-    """An array of IDs, optional feature weights and a click label for each impression."""
-
-    feature_ids: np.ndarray
-    feature_values: np.ndarray | None
-    labels: np.ndarray
+    def arrays(self) -> tuple[np.memmap, np.memmap | None]:
+        """Open the local IDs and optional numeric weights in the process that reads them."""
+        ids = np.load(self.path / "ids.npy", mmap_mode="r")
+        weights = self.path / "weights.npy"
+        return ids, np.load(weights, mmap_mode="r") if weights.exists() else None

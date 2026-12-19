@@ -57,7 +57,7 @@ def test_variant_run_uses_only_its_preprocessor(tmp_path):
     assert set(raw["model"]) == {"linear-continuous"}
     [preprocessor] = cache_dir.glob("*/*.pkl.zstd")
     assert load_preprocessor(preprocessor).kind == "hybrid"
-    assert (preprocessor.parent / "train").is_dir()
+    assert (preprocessor.parent / "encoded").is_dir()
 
 
 def test_profile_evaluates_only_its_requested_train_sizes(tmp_path):
@@ -112,9 +112,8 @@ def test_tiny_profile_runs_end_to_end(tmp_path, capsys):
     assert set(raw["phase"]) == {"tuning", "evaluation"}
     assert set(raw["train_pool_size"]) == {80}
     printed = capsys.readouterr().err
-    assert "Encoding bucket train" in printed
-    assert "Encoding bucket holdout" in printed
-    assert "Encoding hybrid holdout" in printed
+    assert "Encoding bucket" in printed
+    assert "Encoding hybrid" in printed
     assert "Tuning aggregate trajectory time: training=" in printed
     assert "validation=" in printed
     assert "Evaluation aggregate trajectory time: training=" in printed

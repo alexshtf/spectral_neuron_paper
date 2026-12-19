@@ -11,7 +11,7 @@ the score after blocks of complete epochs and restores the model with
 the lowest finite validation score.
 """
 
-from .batches import Batch, BatchFactory, ResampledTask, SplitTask, TensorTask, TrainingTask
+from .batches import Batch, BatchFactory, ResampledTask, TensorTask, TrainingTask
 from .events import evaluate_on, train_events, validate_checkpoints
 from .metrics import (
     BINARY_OBJECTIVE,
@@ -31,7 +31,6 @@ __all__ = [
     "BatchFactory",
     "Objective",
     "ResampledTask",
-    "SplitTask",
     "TensorTask",
     "TrainingTask",
     "epoch_checkpoints",

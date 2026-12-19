@@ -11,8 +11,8 @@ respectively, so samples of equal size can contain different numbers of
 observations.
 """
 
-from .corpus import Corpus, default_cache_dir
+from .corpus import Corpus, CorpusTask, default_cache_dir
 from .shuffling import ShuffledEpochs
 from .standardization import Standardizer
 
-__all__ = ["Corpus", "ShuffledEpochs", "Standardizer", "default_cache_dir"]
+__all__ = ["Corpus", "CorpusTask", "ShuffledEpochs", "Standardizer", "default_cache_dir"]

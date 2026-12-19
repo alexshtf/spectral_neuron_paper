@@ -28,7 +28,7 @@ import pandas as pd
 from torch import nn
 from tqdm import tqdm
 
-from paper.datasets import Corpus, default_cache_dir
+from paper.datasets import Corpus, CorpusTask, default_cache_dir
 from paper.experiments import (
     Run,
     SeedGrid,
@@ -42,7 +42,6 @@ from paper.experiments.results import WRITE_MODES
 from paper.experiments.tuning import CURVE_COLUMNS
 from paper.training import (
     BINARY_OBJECTIVE,
-    SplitTask,
     evaluate_on,
     train_events,
     validate_checkpoints,
@@ -80,10 +79,9 @@ class Profile(TuningGrid):
         seeds = set(self.evaluation_seeds.data_seeds)
         if not evaluation_only:
             seeds.update(self.tuning_seeds.data_seeds)
-        orders = {seed: corpus.shuffled_epochs(seed) for seed in sorted(seeds)}
-        for order in orders.values():
-            order.prepare(ceil(self.train_sizes[-1] / corpus.train_stop))
-        return orders
+        epochs = ceil(self.train_sizes[-1] / corpus.train_stop)
+        for seed in sorted(seeds):
+            corpus.shuffled_epochs(seed).prepare(epochs)
 
     def runs(self, rates: pd.DataFrame, seeds: SeedGrid) -> list[Run]:
         """Group checkpoints that can share a single run at a constant learning rate.
@@ -128,7 +126,7 @@ def run_grid(
     return results.assign(train_pool_size=train_pool_size).loc[:, RAW_COLUMNS]
 
 
-def run_one(run: Run, *, prepare_run: Callable[[Run], tuple[SplitTask, nn.Module]], phase: str):
+def run_one(run: Run, *, prepare_run: Callable[[Run], tuple[CorpusTask, nn.Module]], phase: str):
     """Train a classifier at a fixed learning rate and record its scores at each checkpoint.
 
     Tuning runs report validation log loss. Evaluation runs report

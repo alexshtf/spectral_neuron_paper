@@ -30,14 +30,6 @@ class TrainingTask(Protocol):
     def train_batches(self, max_examples: int) -> Iterator[Batch]: ...
 
 
-class SplitTask(TrainingTask, Protocol):
-    """A training task that also supplies separate iterators for validation and testing."""
-
-    def val_batches(self) -> Iterator[Batch]: ...
-
-    def test_batches(self) -> Iterator[Batch]: ...
-
-
 class ResampledTask(TrainingTask, Protocol):
     """A task that can generate a new training example on each visit to a row.
 
