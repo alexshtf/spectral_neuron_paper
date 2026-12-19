@@ -1,7 +1,6 @@
 # Spectral neuron experiments
 
-This repository contains the experiments for the spectral neuron paper (https://arxiv.org/abs/2608.08003): scalar models of
-the form
+The [spectral neuron paper](https://arxiv.org/abs/2608.08003) studies scalar models of the form
 
 ```text
 x ↦ λₖ(A₀ + x₁A₁ + ⋯ + xₙAₙ),
@@ -10,30 +9,27 @@ x ↦ λₖ(A₀ + x₁A₁ + ⋯ + xₙAₙ),
 where the learned matrices are symmetric and `λₖ` selects one ordered
 eigenvalue. The experiments study whether these models are straightforward to
 train and improve with scale while retaining useful spectral structure, such as
-shape control and explicit feature-sensitivity bounds. They are not intended as
-state-of-the-art benchmark submissions.
+shape control and explicit feature-sensitivity bounds.
 
-Dense spectral experiments use `KthEigvalMonotone`: the last `n_monotone`
-feature matrices are PSD, parametrized by triangular Gram,
-while A0 and the other coefficients are freely symmetric. Synthetic monotone
-fits use `n_monotone=1` (the second coordinate in the bivariate experiment)
-or `n_monotone=2` in the `bivariate_monotone_both` experiment;
-unconstrained synthetic fits and HIGGS use `0`. Criteo uses `SparseKthEigval`,
-an unconstrained spectral neuron with weighted sparse feature IDs and sparse
-gradients. Both classes share the same initialization rule for preserving the
-eigenvalue gap and preventing simultaneous diagonalization.
+[SpectralNeuron](src/paper/models.py) takes dense features. Its last
+`n_monotone` coefficients are positive semidefinite, each represented by a
+lower-triangular factor. The intercept and the remaining coefficients are
+freely symmetric. Set `n_monotone=0` for an unconstrained fit, `1` for the
+last input, or `2` for both inputs of a bivariate model. Criteo uses
+`SparseSpectralNeuron` with weighted feature IDs and sparse gradients.
+Both classes share the same initialization.
 
-Synthetic experiments use `spectral_model` and `n_monotone` to identify the
-coefficients. Rainfall and NIST use `model` to distinguish `symmetric`,
-`triangular-gram` and `smm`. Both constrained models have `n_monotone=2`.
-HIGGS and Criteo use `symmetric` for their spectral arms.
-Rerun HIGGS scaling before its robustness analysis: old scaling results are
-incompatible with the new model's initialization and tuning.
+The `model` column identifies the model in every comparison. Synthetic,
+rainfall and NIST fits use `symmetric` or `triangular-gram` for the spectral
+neuron and record the number of constrained features in `n_monotone`.
+Rainfall and NIST also include `smm`. HIGGS and Criteo always use freely
+symmetric spectral coefficients.
 
 ## Setup
 
-The project requires Python 3.14 and uses [uv](https://docs.astral.sh/uv/) for a
-locked environment. From the repository root:
+The experiments use Python 3.14 and FitStream 0.5. Run these commands from
+the repository root to install the locked environment with
+[uv](https://docs.astral.sh/uv/) and check it.
 
 ```bash
 uv sync --locked
@@ -41,7 +37,7 @@ uv run pytest
 ```
 
 Launch the notebooks from the repository root so their relative result paths
-resolve correctly:
+resolve correctly.
 
 ```bash
 uv run jupyter lab
@@ -64,9 +60,8 @@ see [Code structure](code_structure.md).
 
 ## Running experiments with Make
 
-The Makefile provides `univariate`, `bivariate`, `bivariate-both`, `higgs-scaling`,
-`criteo-scaling`, and `higgs-robustness` targets. Edit the defaults at the top
-of the Makefile, or override them through the environment or command line:
+The Makefile provides one target per experiment. Override the defaults at
+the top of the file through the environment or on the command line.
 
 ```bash
 make univariate WORKERS=8
@@ -89,7 +84,7 @@ and its workers to CPUs `0` through `WORKERS - 1` (the first `WORKERS` CPUs).
 
 Make exports `OMP_NUM_THREADS=1` and `MKL_NUM_THREADS=1` before Python starts
 to avoid nested numerical parallelism across workers. These defaults can also
-be edited or overridden. The real-data runners additionally set PyTorch to
+be edited or overridden. The experiment runners also set PyTorch to
 one thread per worker whenever `WORKERS` is greater than one. Make runs targets
 sequentially even with `-j`, so `WORKERS` controls experiment concurrency.
 The thread variables are described in the
@@ -118,36 +113,13 @@ coefficients per axis (5, 9, or 13), with degree fixed at three. The
 
 All three experiments use the same profiles (`sanity`, `small`, and `full`),
 validation-based learning-rate selection, parallel workers, and progress bar.
-The bivariate-both runner writes `local-runs/bivariate_monotone_both_<profile>.csv.zst`
-and labels its targets `monotone-both`.
-
-Quick checks:
+The bivariate-both experiment labels its targets `monotone-both`.
+Run a quick check first and switch to `full` to reproduce the paper grid.
 
 ```bash
-mkdir -p local-runs
-uv run python -m paper.experiments.univariate --profile sanity \
-  --out local-runs/univariate_sanity.csv.zst
-uv run python -m paper.experiments.bivariate --profile sanity \
-  --out local-runs/bivariate_sanity.csv.zst
-uv run python -m paper.experiments.bivariate_monotone_both --profile sanity \
-  --workers 8 --out local-runs/bivariate_monotone_both_sanity.csv.zst
+make univariate bivariate bivariate-both PROFILE=sanity
+make univariate bivariate bivariate-both PROFILE=full WORKERS=8
 ```
-
-Paper profiles:
-
-```bash
-uv run python -m paper.experiments.univariate --profile full \
-  --out local-runs/univariate_full.csv.zst
-uv run python -m paper.experiments.bivariate --profile full \
-  --out local-runs/bivariate_full.csv.zst
-uv run python -m paper.experiments.bivariate_monotone_both --profile full \
-  --workers 8 --out local-runs/bivariate_monotone_both_full.csv.zst
-```
-
-Pandas reads these Zstandard-compressed `.csv.zst` files directly. CLI and
-notebook defaults use `local-runs/`. Retained artifacts are tracked there;
-additional local outputs are ignored by Git. If Make's `OUT_DIR` is overridden,
-set the notebook's result path too.
 
 Synthetic experiments use freely symmetric A0 and unconstrained coefficients,
 and A = L L^T for the last `n_monotone` coefficients. L stores raw lower-triangular
@@ -160,12 +132,12 @@ initial diagonal is positive. Every lower-triangular factor entry can move
 during training, including those initialized at zero.
 Changing `n_monotone` changes the initial affine slopes, while the initial
 nonlinear component and eigenvalue gaps match for a fixed seed. Adam uses no
-weight decay; learning rates and checkpoints are selected using validation.
+weight decay. Validation RMSE determines the learning rates and checkpoints.
 
-`make univariate` and `make bivariate` each run three fits per grid point:
-unconstrained models on general and monotone targets, and a model enforcing
-monotonicity on the monotone targets. `make bivariate-both` runs two fits:
-fully unconstrained and monotone in both features. Profiles, worker parallelism,
+At each grid point, `make univariate` and `make bivariate` fit the symmetric model
+to both target families and the constrained model to the monotone targets.
+`make bivariate-both` compares the symmetric model with a model constrained
+in both features. Profiles, worker parallelism,
 and progress reporting apply to each complete grid.
 
 The [bivariate-both analysis notebook](notebooks/bivariate_monotone_both_fitting.ipynb)
@@ -230,7 +202,7 @@ improvement exceeding 0.00001 in normalized RMSE or after 60 checks, then
 restore the best validation checkpoint. Only evaluation fits score the test set.
 
 Use `PROFILE=sanity|small|full`, `OUT_DIR`, or `NIST=/path/to/ground.parquet`
-to override the defaults. The full run writes `local-runs/nist_days_full.csv.zst`.
+to override the defaults. The full run writes `local-runs/nist_full.parquet`.
 
 ## Canadian annual rainfall maxima
 
@@ -255,7 +227,7 @@ Run `make rainfall WORKERS=14` to train only SMM and combine it with the two
 spectral arms in `local-runs/rainfall_full.csv.zst`. The full run checks the
 saved split seed, training row counts, parameter counts, seed grids and
 selected learning rates before training 576 tuning and 1,152 evaluation
-fits. The 5,184 combined rows go to `local-runs/rainfall_comparison_full.csv.zst`.
+fits. The 5,184 combined rows go to `local-runs/rainfall_full.parquet`.
 The source file stays unchanged.
 
 Use `make rainfall RAINFALL_SPECTRAL= WORKERS=14` to train all three arms
@@ -298,7 +270,7 @@ scores, paired changes in log-loss and the incidence of violations.
 
 ## Real-data experiments
 
-Set the two source paths before using the commands below:
+Set the two source paths before using the commands below.
 
 ```bash
 HIGGS=/path/to/higgs.csv.zstd
@@ -307,8 +279,10 @@ CRITEO=/path/to/train.txt.zstd
 
 Both inputs must be headerless and may be either uncompressed or compressed
 with the `.zstd` suffix. The first run streams each source into memory-mapped
-arrays and stores its cache beside the source. Pass `--cache-dir` to put the
-cache elsewhere.
+arrays in a directory beside the source, for example `.HIGGS.csv.cache/`.
+The cache is disposable. The first run builds it from scratch and leaves old
+versioned directories alone. If you use `--cache-dir`, choose a fresh directory
+when changing the source or preprocessing code.
 
 Download [`HIGGS.csv.gz` from UCI](https://archive.ics.uci.edu/dataset/280/higgs),
 then decompress it to `HIGGS.csv` or recompress the CSV stream as `.zstd`.
@@ -327,65 +301,43 @@ on a reproducible sample of the training split. Categorical values receive
 exact field-local IDs; numeric fields use either buckets or a hybrid continuous
 representation.
 
-Quick checks:
+Use the sanity profile to check data preparation and training. The robustness
+experiment reads the selected rates from HIGGS scaling in the same directory.
 
 ```bash
-uv run python -m paper.experiments.higgs_scaling \
-  --data "$HIGGS" --profile sanity \
-  --out local-runs/higgs_scaling_sanity.csv
-
-uv run python -m paper.experiments.criteo_scaling \
-  --data "$CRITEO" --profile sanity \
-  --out local-runs/criteo_scaling_sanity.csv
+make higgs-scaling higgs-robustness PROFILE=sanity HIGGS="$HIGGS"
+make criteo-scaling PROFILE=sanity CRITEO="$CRITEO"
 ```
 
-The full scaling experiments can be run in model-family shards. Start each
-result with `overwrite`, then append the remaining families:
+For a full run, either use Make or write model families one at a time.
+Overwrite the first shard and append each remaining family to the same file.
 
 ```bash
-HIGGS_RESULTS=local-runs/higgs_scaling_full_repeated_shuffle.csv
-
 uv run python -m paper.experiments.higgs_scaling \
-  --data "$HIGGS" --profile full --variant linear \
-  --out "$HIGGS_RESULTS" --write-mode overwrite
+  --data "$HIGGS" --profile full --variant linear --out local-runs/higgs_scaling_full.parquet
 
 for variant in mlp-1 mlp-2 mlp-3 spectral; do
   uv run python -m paper.experiments.higgs_scaling \
     --data "$HIGGS" --profile full --variant "$variant" \
-    --out "$HIGGS_RESULTS" --write-mode append
+    --out local-runs/higgs_scaling_full.parquet --write-mode append
 done
+make higgs-robustness HIGGS="$HIGGS"
 ```
 
 ```bash
-CRITEO_RESULTS=local-runs/criteo_scaling_full_repeated_shuffle.csv
-
 uv run python -m paper.experiments.criteo_scaling \
-  --data "$CRITEO" --profile full --variant linear-bucketed \
-  --out "$CRITEO_RESULTS" --write-mode overwrite
+  --data "$CRITEO" --profile full --variant linear-bucketed --out local-runs/criteo_scaling_full.parquet
 
 for variant in linear-continuous fm spectral-bucketed spectral-continuous; do
   uv run python -m paper.experiments.criteo_scaling \
     --data "$CRITEO" --profile full --variant "$variant" \
-    --out "$CRITEO_RESULTS" --write-mode append
+    --out local-runs/criteo_scaling_full.parquet --write-mode append
 done
 ```
 
-After the full HIGGS scaling run, reproduce the feature-sensitivity experiment:
-
-```bash
-HIGGS_RESULTS=local-runs/higgs_scaling_full_repeated_shuffle.csv
-
-uv run python -m paper.experiments.higgs_robustness \
-  --data "$HIGGS" \
-  --profile full \
-  --scaling-results "$HIGGS_RESULTS" \
-  --noise-level 0.5 \
-  --out local-runs/higgs_robustness_full_noise_0p5_repeated_shuffle.csv.zst
-```
-
-This measures the observed change in each test logit against its spectral-norm
-feature bound over the complete 500,000-row test split. The default result is a
-compressed `.csv.zst` histogram artifact under `local-runs/`.
+HIGGS robustness measures the observed change in each test logit against its
+spectral-norm feature bound over all 500,000 test rows. The default maximum
+perturbation is 0.5 in standardized units. Use `--noise-level` to change it.
 
 ## Scaling protocol
 
@@ -408,33 +360,44 @@ all available options through `--help`.
 
 ## Results and notebooks
 
-The committed result manifest records each retained artifact, profile,
-producing commit, row count, and source dataset identity. Generated local runs
-are not evidence for the paper unless they satisfy the same profile and are
-recorded there. For byte-for-byte reproduction of a frozen artifact, check out
-its listed producing commit; later implementation improvements can change rerun
-values without changing the experiment protocol.
+Experiments write Zstandard-compressed Parquet files. Read them with
+`pd.read_parquet(path)`. Parquet preserves the exact learning rates,
+including those generated on logarithmic grids. All experiment CLIs accept
+`--out-dir` or a specific `--out FILE.parquet`. Make uses `OUT_DIR`.
+The notebooks look in `local-runs/` by default. Adjust their paths if using
+another directory.
 
-The notebooks are deliberately analysis-only: they read new results from
-`local-runs/`, validate the expected model and experiment grid, summarize across
-seeds, and plot. All result paths resolve directly to `local-runs/`. Older
-artifacts retain their original model and schema; use their producing commits
-for analysis. After rerunning an
-experiment, execute and save its notebook from the repository root, for example:
+| Make target | Full-profile output | What each row records |
+| --- | --- | --- |
+| `univariate`, `bivariate`, `bivariate-both` | `univariate_full.parquet`, `bivariate_full.parquet`, `bivariate_monotone_both_full.parquet` | A checkpoint with validation and test RMSE. The `model` field identifies the representation. |
+| `nist`, `rainfall` | `nist_full.parquet`, `rainfall_full.parquet` | A tuning or evaluation fit with the same fields as the retained comparisons. |
+| `higgs-scaling`, `criteo-scaling` | `higgs_scaling_full.parquet`, `criteo_scaling_full.parquet` | A checkpoint with the pool size, phase, model, dimension, training budget, seeds, rate and scores. |
+| `higgs-robustness` | `higgs_robustness_full_noise_0p5.parquet` | One feature and magnitude bin per fit. `ratio_counts` holds the histogram as an array. |
+
+Run HIGGS scaling before robustness. Use the same profile and data when
+combining shards. The profile specifies the optimizer and preprocessing
+settings. The HIGGS summary derives MLP widths and parameter counts from
+the model grid.
+
+The [manifest](local-runs/README.md) documents the retained CSV results.
+New runs leave those files alone. To reproduce an archived analysis, use
+its producing revision. To refresh a current notebook after generating its
+Parquet input, run it from the repository root.
 
 ```bash
 uv run jupyter execute --inplace notebooks/univariate_fitting.ipynb
-uv run jupyter execute --inplace notebooks/bivariate_monotone_both_fitting.ipynb
 ```
 
-The retained notebooks are:
+The notebooks cover the following experiments.
 
-- `math_props.ipynb` — elementary spectral properties;
-- `univariate_fitting.ipynb` and `bivariate_fitting.ipynb` — synthetic scaling;
+- `math_props.ipynb` — elementary spectral properties
+- `univariate_fitting.ipynb` and `bivariate_fitting.ipynb` — synthetic scaling
 - `bivariate_monotone_both_fitting.ipynb` — scaling and target surfaces for
-  bivariate functions monotone in both inputs, with final-budget comparisons;
-- `higgs_scaling.ipynb` and `criteo_scaling.ipynb` — real-data scaling;
-- `higgs_robustness.ipynb` — feature-sensitivity histograms.
+  bivariate functions monotone in both inputs, with final-budget comparisons
+- `nist_scaling.ipynb` and `rainfall_scaling.ipynb` — comparisons across
+  training days and stations
+- `higgs_scaling.ipynb` and `criteo_scaling.ipynb` — real-data scaling
+- `higgs_robustness.ipynb` — feature-sensitivity histograms
 
 ## Citation and license
 
