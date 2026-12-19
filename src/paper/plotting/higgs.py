@@ -1,3 +1,5 @@
+"""HIGGS scaling curves from higgs_scaling.summarize_results."""
+
 import pandas as pd
 from matplotlib.figure import Figure
 
@@ -12,7 +14,19 @@ _HIGGS_MODEL_STYLES = {
 }
 
 
+def plot_higgs_models_by_dimension(summary: pd.DataFrame, *, metric: str = "logloss") -> Figure:
+    """Compare the linear baseline, spectral neuron and three MLP depths at each capacity."""
+    return plot_models(
+        summary,
+        _HIGGS_MODEL_STYLES,
+        metric=metric,
+        capacity_title=_higgs_capacity_title,
+        title="HIGGS {metric}: matched model families",
+    )
+
+
 def _higgs_capacity_title(summary: pd.DataFrame, dim: int) -> str:
+    """Show actual depth × width and parameter counts after matching integer widths."""
     capacity = (
         summary.loc[
             (summary["dim"] == dim) & (summary["model"] != "linear"),
@@ -34,22 +48,13 @@ def _higgs_capacity_title(summary: pd.DataFrame, dim: int) -> str:
     )
 
 
-def plot_higgs_models_by_dimension(summary: pd.DataFrame, *, metric: str = "logloss") -> Figure:
-    return plot_models(
-        summary,
-        _HIGGS_MODEL_STYLES,
-        metric=metric,
-        capacity_title=_higgs_capacity_title,
-        title="HIGGS {metric}: matched model families",
-    )
-
-
 def plot_higgs_spectral_dimensions(
     summary: pd.DataFrame,
     *,
     metric: str = "logloss",
     xlim: tuple[float, float] | None = None,
 ) -> Figure:
+    """Overlay the spectral curves to isolate the effect of matrix dimension."""
     return plot_dimensions(
         summary.loc[summary.model == "spectral"],
         metric=metric,

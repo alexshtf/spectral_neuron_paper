@@ -1,3 +1,5 @@
+"""Compare classifiers, feature encodings and capacities on Criteo scaling summaries."""
+
 from typing import Literal
 
 import pandas as pd
@@ -22,12 +24,14 @@ type CriteoSpectralVariant = Literal[
 
 
 def plot_criteo_models_by_dimension(summary: pd.DataFrame, *, metric: str = "logloss") -> Figure:
+    """Show all five model and encoding combinations for each reference dimension."""
     return plot_models(
         summary, _CRITEO_MODEL_STYLES, metric=metric, title="Criteo {metric}: matched models"
     )
 
 
 def plot_criteo_spectral_comparison(summary: pd.DataFrame, *, metric: str = "logloss") -> Figure:
+    """Hold the spectral dimension fixed and vary the encoding of numeric fields."""
     spectral = {
         name: style for name, style in _CRITEO_MODEL_STYLES.items() if name.startswith("spectral")
     }
@@ -43,6 +47,7 @@ def plot_criteo_spectral_dimensions(
     metric: str = "logloss",
     xlim: tuple[float, float] | None = None,
 ) -> Figure:
+    """Overlay spectral dimensions for one feature encoding."""
     label = _CRITEO_MODEL_STYLES[variant].label
     return plot_dimensions(
         summary.loc[summary.model == variant],
@@ -58,6 +63,7 @@ def plot_criteo_fm_dimensions(
     metric: str = "logloss",
     xlim: tuple[float, float] | None = None,
 ) -> Figure:
+    """Label the factorization machine curves by embedding rank instead of spectral dimension."""
     fm = summary.loc[summary.model == "fm"]
     return plot_dimensions(
         fm.assign(rank=fm.dim.map(matched_fm_rank)),

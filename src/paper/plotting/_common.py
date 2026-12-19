@@ -1,3 +1,10 @@
+"""Shared HIGGS and Criteo scaling figures.
+
+plot_models holds parameter budget fixed within each panel. plot_dimensions
+holds model family fixed and overlays capacities. Both expect one summary
+row per model, reference dimension and count of examples processed.
+"""
+
 from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import cycle, product
@@ -18,6 +25,8 @@ TRAIN_SIZE_LABEL = "training samples processed by optimizer"
 
 @dataclass(frozen=True)
 class CurveStyle:
+    """Keep each curve and its legend entry consistent across panels."""
+
     label: str | int
     color: str | tuple[float, float, float]
     marker: str
@@ -29,109 +38,6 @@ class CurveStyle:
 
 
 _DIMENSION_MARKERS = ("o", "s", "^", "D", "P", "X", "v", "<", ">", "*")
-
-
-def dimension_colors(dimensions: Sequence[int]) -> list:
-    return cast(list, sns.color_palette("colorblind", len(dimensions)))
-
-
-def _dimension_curve_styles(dimensions: list[int]) -> tuple[CurveStyle, ...]:
-    colors = dimension_colors(dimensions)
-    return tuple(
-        CurveStyle(dim, color, marker)
-        for dim, color, marker in zip(dimensions, colors, cycle(_DIMENSION_MARKERS))
-    )
-
-
-def matched_curves(summary: pd.DataFrame, styles: dict[str, CurveStyle]):
-    """Duplicate each linear baseline across all matched capacity panels."""
-    missing = styles.keys() - set(summary.model)
-    if missing:
-        raise ValueError(f"summary is missing models: {sorted(missing)}")
-
-    rows = summary.loc[summary.model.isin(styles)]
-    linear = rows.dim == 0
-    nonlinear = rows.loc[~linear]
-    dimensions = sorted(nonlinear.dim.unique())
-    families = [key for key in styles if not key.startswith("linear")]
-    if set(zip(nonlinear.model, nonlinear.dim)) != set(product(families, dimensions)):
-        raise ValueError("summary has an incomplete model/dimension grid")
-
-    baselines = rows.loc[linear].merge(pd.DataFrame({"dimension": dimensions}), how="cross")
-    curves = pd.concat([baselines, nonlinear.assign(dimension=nonlinear.dim)], ignore_index=True)
-    curves["model_label"] = curves.model.map({key: style.label for key, style in styles.items()})
-    return curves, dimensions
-
-
-def _draw_summary_curves(
-    *,
-    data: pd.DataFrame,
-    x: str,
-    y: str,
-    by: str,
-    styles: Sequence[CurveStyle],
-    q25: str,
-    q75: str,
-    **_: object,
-) -> None:
-    ax = plt.gca()
-    for style in styles:
-        curve = data.loc[data[by] == style.label].sort_values(x)
-        if curve.empty:
-            continue
-        ax.plot(curve[x], curve[y], markeredgewidth=0.75, markeredgecolor="w", **style.line_kwargs)
-        repeated = curve["n"] > 1
-        ax.fill_between(
-            curve[x],
-            curve[q25].where(repeated),
-            curve[q75].where(repeated),
-            color=style.color,
-            alpha=0.15,
-        )
-
-
-def _scaling_grid(
-    summary: pd.DataFrame,
-    *,
-    metric: str,
-    by: str,
-    styles: Sequence[CurveStyle],
-    dimensions: Sequence[int] = (),
-    height: float = 3.5,
-) -> sns.FacetGrid:
-    labels = [style.label for style in styles]
-    median, q25, q75 = (f"{stat}_test_{metric}" for stat in ("median", "q25", "q75"))
-
-    # Keep FacetGrid's early layout independent of internal column-name lengths.
-    plot_data = summary.rename(columns={"train_size": "_x", median: "_y"})
-    layout: dict = dict(height=height, aspect=1.25)
-    if dimensions:
-        layout.update(col="dimension", col_order=dimensions, col_wrap=min(2, len(dimensions)))
-    grid = sns.FacetGrid(data=plot_data, **layout)
-    grid.map_dataframe(
-        _draw_summary_curves,
-        x="_x",
-        y="_y",
-        by=by,
-        styles=styles,
-        q25=q25,
-        q75=q75,
-    )
-    legend_data = {style.label: Line2D([], [], **style.line_kwargs) for style in styles}
-    if len(dimensions) > 1 and len(dimensions) % 2:
-        spec = grid.axes[-1].get_subplotspec().get_gridspec()
-        legend_ax = grid.figure.add_subplot(spec[-1])
-        legend_ax.set_axis_off()
-        legend_ax.legend(legend_data.values(), labels, title=by, loc="center", frameon=False)
-        return grid
-
-    grid.add_legend(
-        legend_data=legend_data,
-        label_order=labels,
-        title=by,
-        adjust_subtitles=True,
-    )
-    return grid
 
 
 def plot_models(summary, styles, *, metric, title, capacity_title=None) -> Figure:
@@ -153,11 +59,124 @@ def plot_models(summary, styles, *, metric, title, capacity_title=None) -> Figur
     return _finish_grid(grid, metric, title, "model", top=0.99 if capacity_title else 1.02)
 
 
+def matched_curves(summary: pd.DataFrame, styles: dict[str, CurveStyle]):
+    """Repeat every linear baseline across the matched capacity panels.
+
+    Keep dim=0 on each baseline and use dimension to identify its panel.
+    Each other model must be present at every reference dimension.
+    """
+    missing = styles.keys() - set(summary.model)
+    if missing:
+        raise ValueError(f"summary is missing models: {sorted(missing)}")
+
+    rows = summary.loc[summary.model.isin(styles)]
+    linear = rows.dim == 0
+    nonlinear = rows.loc[~linear]
+    dimensions = sorted(nonlinear.dim.unique())
+    families = [key for key in styles if not key.startswith("linear")]
+    if set(zip(nonlinear.model, nonlinear.dim)) != set(product(families, dimensions)):
+        raise ValueError("summary has an incomplete model/dimension grid")
+
+    baselines = rows.loc[linear].merge(pd.DataFrame({"dimension": dimensions}), how="cross")
+    curves = pd.concat([baselines, nonlinear.assign(dimension=nonlinear.dim)], ignore_index=True)
+    curves["model_label"] = curves.model.map({key: style.label for key, style in styles.items()})
+    return curves, dimensions
+
+
 def plot_dimensions(summary, *, metric, title, xlim, by="dim") -> Figure:
     """Compare capacities of a single model on one axis."""
     styles = _dimension_curve_styles(sorted(summary[by].unique()))
     grid = _scaling_grid(summary, metric=metric, by=by, styles=styles)
     return _finish_grid(grid, metric, title, "dimension", xlim=xlim)
+
+
+def _dimension_curve_styles(dimensions: list[int]) -> tuple[CurveStyle, ...]:
+    colors = dimension_colors(dimensions)
+    return tuple(
+        CurveStyle(dim, color, marker)
+        for dim, color, marker in zip(dimensions, colors, cycle(_DIMENSION_MARKERS))
+    )
+
+
+def dimension_colors(dimensions: Sequence[int]) -> list:
+    return cast(list, sns.color_palette("colorblind", len(dimensions)))
+
+
+def _scaling_grid(
+    summary: pd.DataFrame,
+    *,
+    metric: str,
+    by: str,
+    styles: Sequence[CurveStyle],
+    dimensions: Sequence[int] = (),
+    height: float = 3.5,
+) -> sns.FacetGrid:
+    median, q25, q75 = (f"{stat}_test_{metric}" for stat in ("median", "q25", "q75"))
+
+    # Keep FacetGrid's early layout independent of internal column-name lengths.
+    plot_data = summary.rename(columns={"train_size": "_x", median: "_y"})
+    layout: dict = dict(height=height, aspect=1.25)
+    if dimensions:
+        layout.update(col="dimension", col_order=dimensions, col_wrap=min(2, len(dimensions)))
+    grid = sns.FacetGrid(data=plot_data, **layout)
+    grid.map_dataframe(
+        _draw_summary_curves,
+        x="_x",
+        y="_y",
+        by=by,
+        styles=styles,
+        q25=q25,
+        q75=q75,
+    )
+    _add_legend(grid, styles, by, len(dimensions))
+    return grid
+
+
+def _draw_summary_curves(
+    *,
+    data: pd.DataFrame,
+    x: str,
+    y: str,
+    by: str,
+    styles: Sequence[CurveStyle],
+    q25: str,
+    q75: str,
+    **_: object,
+) -> None:
+    """Draw the median in each facet and show quartiles only with repeated fits."""
+    ax = plt.gca()
+    for style in styles:
+        curve = data.loc[data[by] == style.label].sort_values(x)
+        if curve.empty:
+            continue
+        ax.plot(curve[x], curve[y], markeredgewidth=0.75, markeredgecolor="w", **style.line_kwargs)
+        repeated = curve["n"] > 1
+        ax.fill_between(
+            curve[x],
+            curve[q25].where(repeated),
+            curve[q75].where(repeated),
+            color=style.color,
+            alpha=0.15,
+        )
+
+
+def _add_legend(grid, styles, by, panels):
+    """Use the spare slot in an odd two-column grid, or put the legend outside."""
+    labels = [style.label for style in styles]
+    legend_data = {style.label: Line2D([], [], **style.line_kwargs) for style in styles}
+    if panels > 1 and panels % 2:
+        spec = grid.axes[-1].get_subplotspec().get_gridspec()
+        legend_ax = grid.figure.add_subplot(spec[-1])
+        legend_ax.set_axis_off()
+        legend_ax.legend(legend_data.values(), labels, title=by, loc="center", frameon=False)
+        return
+
+    grid.add_legend(
+        legend_data=legend_data,
+        label_order=labels,
+        title=by,
+        adjust_subtitles=True,
+    )
 
 
 def _finish_grid(grid, metric, title, legend_title, *, xlim=None, top=1.02):

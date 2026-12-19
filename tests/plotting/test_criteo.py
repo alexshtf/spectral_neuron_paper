@@ -1,3 +1,5 @@
+"""Compare dimensions within a family before comparing families at matched capacities."""
+
 from itertools import product
 
 import pandas as pd
@@ -11,6 +13,91 @@ from paper.plotting import (
 )
 from paper.plotting._common import matched_curves
 from paper.plotting.criteo import _CRITEO_MODEL_STYLES
+from tests.plotting import legend_labels
+
+# One axis per model family
+
+
+def test_fm_curves_use_parameter_matched_ranks():
+    fig = plot_criteo_fm_dimensions(_criteo_summary())
+    assert legend_labels(fig) == ["5", "14"]
+
+
+@pytest.mark.parametrize("variant", ["spectral-bucketed", "spectral-continuous"])
+def test_plot_criteo_spectral_dimensions_supports_zoom(variant):
+    xlim = (2**14, 2**18)
+    fig = plot_criteo_spectral_dimensions(_criteo_summary(), variant, xlim=xlim)
+
+    assert len(fig.axes) == 1
+    assert legend_labels(fig) == ["3", "5"]
+    assert fig.legends[0].get_title().get_text() == "dimension"
+    assert fig.axes[0].get_xlim() == pytest.approx(xlim)
+
+
+# Matched models and legend placement
+
+
+def test_matched_model_curves_replicate_only_linear_baselines():
+    faceted, dimensions = matched_curves(_criteo_summary(), _CRITEO_MODEL_STYLES)
+
+    assert dimensions == [3, 5]
+    linears = faceted.loc[faceted["model"].str.startswith("linear")]
+    assert set(linears["dimension"]) == {3, 5}
+    assert len(linears) == 8
+    assert len(faceted) == 20
+
+    with pytest.raises(ValueError, match="missing models"):
+        plot_criteo_models_by_dimension(_criteo_summary().loc[lambda frame: frame["model"] != "fm"])
+
+
+def test_spectral_comparison_filters_and_facets_by_dimension():
+    with pytest.raises(ValueError, match="missing models"):
+        plot_criteo_spectral_comparison(
+            _criteo_summary().loc[lambda frame: frame["model"] != "spectral-continuous"]
+        )
+
+    fig = plot_criteo_spectral_comparison(_criteo_summary())
+    assert [ax.get_title() for ax in fig.axes] == ["dim=3", "dim=5"]
+    assert legend_labels(fig) == [
+        "Spectral (bucketed)",
+        "Spectral (continuous)",
+    ]
+
+
+def test_plot_criteo_models_by_dimension_preserves_facets_and_styles():
+    fig = plot_criteo_models_by_dimension(_criteo_summary())
+
+    assert [ax.get_title() for ax in fig.axes] == ["dim=3", "dim=5"]
+    assert legend_labels(fig) == [
+        "Linear (bucketed)",
+        "Linear (continuous)",
+        "FM",
+        "Spectral (bucketed)",
+        "Spectral (continuous)",
+    ]
+    assert fig.legends[0].get_title().get_text() == "model"
+    assert all(ax.get_xscale() == "log" for ax in fig.axes)
+
+
+@pytest.mark.parametrize("plot", [plot_criteo_models_by_dimension, plot_criteo_spectral_comparison])
+def test_three_dimensions_place_legend_in_empty_panel(plot):
+    summary = _criteo_summary()
+    extra = summary.loc[summary["dim"] == 5].assign(dim=7)
+    fig = plot(pd.concat((summary, extra)))
+    fig.canvas.draw()
+
+    legend_ax = fig.axes[-1]
+    legend = legend_ax.get_legend()
+    assert not fig.legends
+    assert not legend_ax.axison
+    assert legend.get_title().get_text() == "model"
+    assert legend_ax.get_position().x0 == pytest.approx(fig.axes[1].get_position().x0)
+    assert legend_ax.get_position().y1 < fig.axes[1].get_position().y0
+    panel_bounds = legend_ax.get_window_extent()
+    assert all(panel_bounds.contains(*point) for point in legend.get_window_extent().get_points())
+
+
+# Example summary
 
 
 def _criteo_summary() -> pd.DataFrame:
@@ -38,89 +125,3 @@ def _criteo_summary() -> pd.DataFrame:
             }
         )
     return pd.DataFrame(rows)
-
-
-def _legend_labels(fig) -> list[str]:
-    return [text.get_text() for text in fig.legends[0].get_texts()]
-
-
-def test_matched_model_curves_replicate_only_linear_baselines():
-    faceted, dimensions = matched_curves(_criteo_summary(), _CRITEO_MODEL_STYLES)
-
-    assert dimensions == [3, 5]
-    linears = faceted.loc[faceted["model"].str.startswith("linear")]
-    assert set(linears["dimension"]) == {3, 5}
-    assert len(linears) == 8
-    assert len(faceted) == 20
-
-    with pytest.raises(ValueError, match="missing models"):
-        plot_criteo_models_by_dimension(_criteo_summary().loc[lambda frame: frame["model"] != "fm"])
-
-
-def test_plot_criteo_models_by_dimension_preserves_facets_and_styles():
-    fig = plot_criteo_models_by_dimension(_criteo_summary())
-
-    assert [ax.get_title() for ax in fig.axes] == ["dim=3", "dim=5"]
-    assert _legend_labels(fig) == [
-        "Linear (bucketed)",
-        "Linear (continuous)",
-        "FM",
-        "Spectral (bucketed)",
-        "Spectral (continuous)",
-    ]
-    assert fig.legends[0].get_title().get_text() == "model"
-    assert all(ax.get_xscale() == "log" for ax in fig.axes)
-
-
-def test_spectral_comparison_filters_and_facets_by_dimension():
-    with pytest.raises(ValueError, match="missing models"):
-        plot_criteo_spectral_comparison(
-            _criteo_summary().loc[lambda frame: frame["model"] != "spectral-continuous"]
-        )
-
-    fig = plot_criteo_spectral_comparison(_criteo_summary())
-    assert [ax.get_title() for ax in fig.axes] == ["dim=3", "dim=5"]
-    assert _legend_labels(fig) == [
-        "Spectral (bucketed)",
-        "Spectral (continuous)",
-    ]
-
-
-@pytest.mark.parametrize(
-    "plot", [plot_criteo_models_by_dimension, plot_criteo_spectral_comparison]
-)
-def test_three_dimensions_place_legend_in_empty_panel(plot):
-    summary = _criteo_summary()
-    extra = summary.loc[summary["dim"] == 5].assign(dim=7)
-    fig = plot(pd.concat((summary, extra)))
-    fig.canvas.draw()
-
-    legend_ax = fig.axes[-1]
-    legend = legend_ax.get_legend()
-    assert not fig.legends
-    assert not legend_ax.axison
-    assert legend.get_title().get_text() == "model"
-    assert legend_ax.get_position().x0 == pytest.approx(fig.axes[1].get_position().x0)
-    assert legend_ax.get_position().y1 < fig.axes[1].get_position().y0
-    panel_bounds = legend_ax.get_window_extent()
-    assert all(panel_bounds.contains(*point) for point in legend.get_window_extent().get_points())
-
-
-@pytest.mark.parametrize(
-    "variant", ["spectral-bucketed", "spectral-continuous"]
-)
-def test_plot_criteo_spectral_dimensions_supports_zoom(variant):
-    xlim = (2**14, 2**18)
-    fig = plot_criteo_spectral_dimensions(
-        _criteo_summary(), variant, xlim=xlim
-    )
-
-    assert len(fig.axes) == 1
-    assert _legend_labels(fig) == ["3", "5"]
-    assert fig.legends[0].get_title().get_text() == "dimension"
-    assert fig.axes[0].get_xlim() == pytest.approx(xlim)
-
-
-def test_fm_curves_use_parameter_matched_ranks():
-    fig = plot_criteo_fm_dimensions(_criteo_summary())
-    assert _legend_labels(fig) == ["5", "14"]

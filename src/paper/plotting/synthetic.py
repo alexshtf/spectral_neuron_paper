@@ -1,3 +1,10 @@
+"""Test RMSE against training budget for one synthetic target family.
+
+Separate panels show different training noise levels. Inside a panel,
+rows vary target complexity and columns vary spectral dimension. Each
+curve summarizes the checkpoints selected by validation at each budget.
+"""
+
 import matplotlib.pyplot as plt
 import pandas as pd
 from matplotlib.figure import Figure, SubFigure
@@ -9,6 +16,79 @@ CURVE_STYLES = {
     "triangular-gram": ("PSD Gram", "#444444", "--"),
 }
 SYNTHETIC_TRAIN_SIZE_LABEL = "training-sample budget"
+
+
+def plot_general_scaling(summary: pd.DataFrame) -> Figure:
+    """Show approximation error for targets without shape constraints."""
+    _check_target_kind(summary, "general")
+    return _plot_scaling(summary)
+
+
+def plot_monotone_scaling(summary: pd.DataFrame) -> Figure:
+    """Overlay the unconstrained and monotone models on the same target family."""
+    _check_target_kind(summary, "monotone", "monotone-both")
+    if set(summary.model) != CURVE_STYLES.keys():
+        raise ValueError("monotone scaling expects unconstrained and monotone models")
+    return _plot_scaling(summary)
+
+
+def _check_target_kind(summary: pd.DataFrame, *expected: str) -> None:
+    unknown = set(summary.model) - CURVE_STYLES.keys()
+    if unknown:
+        raise ValueError(f"unknown spectral models: {sorted(unknown)}")
+    target_kinds = sorted(summary["target_kind"].dropna().unique())
+    if len(target_kinds) != 1 or target_kinds[0] not in expected:
+        raise ValueError(f"expected target_kind to be one of {expected}, got {target_kinds}")
+
+
+def _plot_scaling(summary: pd.DataFrame) -> Figure:
+    noise_levels = summary.groupby("noise_std")
+    width = 4 * summary.dim.nunique()
+    height = 3 * summary.complexity.nunique() * len(noise_levels)
+    layout = ConstrainedLayoutEngine(h_pad=0.12 if len(noise_levels) > 1 else None)
+    fig = plt.figure(figsize=(width, height), layout=layout)
+    if len(noise_levels) == 1:
+        _plot_panel(fig, summary)
+    else:
+        panels = fig.subfigures(len(noise_levels), 1, squeeze=False).ravel()
+        for (noise, rows), panel in zip(noise_levels, panels):
+            panel.suptitle(_noise_title(noise), fontsize="x-large")
+            _plot_panel(panel, rows)
+    return fig
+
+
+def _noise_title(noise_std) -> str:
+    if noise_std == 0:
+        return "Noiseless training (σ = 0)"
+    return f"Noisy training (σ = {noise_std:g})"
+
+
+def _plot_panel(fig: Figure | SubFigure, summary: pd.DataFrame) -> None:
+    complexities = sorted(summary.complexity.unique())
+    dims = sorted(summary.dim.unique())
+    axes = fig.subplots(len(complexities), len(dims), squeeze=False)
+
+    for row, complexity in enumerate(complexities):
+        for col, dim in enumerate(dims):
+            ax = axes[row, col]
+            cell = summary.loc[(summary["complexity"] == complexity) & (summary["dim"] == dim)]
+            if cell.empty:
+                ax.set_visible(False)
+                continue
+
+            for model, style in CURVE_STYLES.items():
+                group = cell.loc[cell.model == model]
+                if not group.empty:
+                    _plot_curve(ax, group, *style)
+
+            ax.set_title(f"complexity={complexity}, dim={dim}")
+            _finish_scaling_axis(ax, cell)
+
+    _add_shared_legend(
+        fig,
+        axes.ravel(),
+        borderaxespad=2 if isinstance(fig, SubFigure) else 0.5,
+    )
 
 
 def _plot_curve(ax, group, label, color, linestyle):
@@ -39,74 +119,3 @@ def _add_shared_legend(fig, axes, *, borderaxespad: float = 0.5) -> None:
         frameon=False,
         borderaxespad=borderaxespad,
     )
-
-
-def _check_target_kind(summary: pd.DataFrame, *expected: str) -> None:
-    unknown = set(summary.model) - CURVE_STYLES.keys()
-    if unknown:
-        raise ValueError(f"unknown spectral models: {sorted(unknown)}")
-    target_kinds = sorted(summary["target_kind"].dropna().unique())
-    if len(target_kinds) != 1 or target_kinds[0] not in expected:
-        raise ValueError(f"expected target_kind to be one of {expected}, got {target_kinds}")
-
-
-def _noise_title(noise_std) -> str:
-    if noise_std == 0:
-        return "Noiseless training (σ = 0)"
-    return f"Noisy training (σ = {noise_std:g})"
-
-
-def _plot_panel(fig: Figure | SubFigure, summary: pd.DataFrame) -> None:
-    complexities = sorted(summary.complexity.unique())
-    dims = sorted(summary.dim.unique())
-    axs = fig.subplots(len(complexities), len(dims), squeeze=False)
-
-    for row, complexity in enumerate(complexities):
-        for col, dim in enumerate(dims):
-            ax = axs[row, col]
-            sub = summary.loc[(summary["complexity"] == complexity) & (summary["dim"] == dim)]
-            if sub.empty:
-                ax.set_visible(False)
-                continue
-
-            for model, style in CURVE_STYLES.items():
-                group = sub.loc[sub.model == model]
-                if not group.empty:
-                    _plot_curve(ax, group, *style)
-
-            ax.set_title(f"complexity={complexity}, dim={dim}")
-            _finish_scaling_axis(ax, sub)
-
-    _add_shared_legend(
-        fig,
-        axs.ravel(),
-        borderaxespad=2 if isinstance(fig, SubFigure) else 0.5,
-    )
-
-
-def _plot_scaling(summary: pd.DataFrame) -> Figure:
-    noise_levels = summary.groupby("noise_std")
-    width = 4 * summary.dim.nunique()
-    height = 3 * summary.complexity.nunique() * len(noise_levels)
-    layout = ConstrainedLayoutEngine(h_pad=0.12 if len(noise_levels) > 1 else None)
-    fig = plt.figure(figsize=(width, height), layout=layout)
-    if len(noise_levels) == 1:
-        _plot_panel(fig, summary)
-    else:
-        panels = fig.subfigures(len(noise_levels), 1, squeeze=False).ravel()
-        for (noise, rows), panel in zip(noise_levels, panels):
-            panel.suptitle(_noise_title(noise), fontsize="x-large")
-            _plot_panel(panel, rows)
-    return fig
-
-
-def plot_general_scaling(summary: pd.DataFrame) -> Figure:
-    _check_target_kind(summary, "general")
-    return _plot_scaling(summary)
-
-
-def plot_monotone_scaling(summary: pd.DataFrame) -> Figure:
-    _check_target_kind(summary, "monotone", "monotone-both")
-    if set(summary.model) != CURVE_STYLES.keys():
-        raise ValueError("monotone scaling expects unconstrained and monotone models")
-    return _plot_scaling(summary)

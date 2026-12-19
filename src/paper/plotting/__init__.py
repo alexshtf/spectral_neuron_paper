@@ -1,4 +1,14 @@
-"""Figures and paired comparisons for the analysis notebooks."""
+"""Figures for the analysis notebooks. Each plot function returns a Matplotlib figure.
+
+The scaling plots take the table from the corresponding summarize_results.
+Lines show medians and shaded bands show the middle half of the seed scores.
+The NIST and rainfall plots instead take individual evaluation fits so
+paired_scores can match models before we compute differences.
+
+For HIGGS sensitivity, pass the per-run histograms to
+plot_higgs_deviation_shell_grid. The target galleries take TargetSpec
+objects and require no training results.
+"""
 
 from .criteo import (
     plot_criteo_fm_dimensions,
