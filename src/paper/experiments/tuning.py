@@ -162,18 +162,3 @@ def select_learning_rates(
     return best.drop(columns="eligible").rename(
         columns={"lr": "selected_lr", "score": f"median_{validation_metric}"}
     )
-
-
-def select_rows_at_learning_rates(
-    rows: pd.DataFrame,
-    learning_rates: pd.DataFrame,
-    *,
-    curve_columns: Sequence[str],
-) -> pd.DataFrame:
-    """Return all runs at each selected rate with the corresponding validation summary."""
-    return rows.merge(
-        learning_rates,
-        left_on=[*curve_columns, "lr"],
-        right_on=[*curve_columns, "selected_lr"],
-        validate="many_to_one",
-    )

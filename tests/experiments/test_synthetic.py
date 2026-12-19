@@ -4,6 +4,7 @@ from dataclasses import replace
 from io import StringIO
 from typing import TextIO
 
+import fitstream as fts
 import numpy as np
 import pandas as pd
 import pytest
@@ -13,7 +14,6 @@ from paper.datasets.synthetic import make_bivariate_task
 from paper.experiments import bivariate, univariate
 from paper.experiments.synthetic import (
     Profile,
-    RunGrid,
     fit,
     select_checkpoints,
     select_evaluations,
@@ -34,11 +34,10 @@ _EXPECTED_FIT_PAIRS = {
 
 
 def test_run_grid_declares_the_scientific_fit_pairs():
-    grid = RunGrid(_tiny_profile())
-    runs = list(grid)
+    runs = _tiny_profile().runs()
 
-    assert {(run.fit.target_kind, run.fit.model) for run in runs} == _EXPECTED_FIT_PAIRS
-    assert len(runs) == len(grid) == 3
+    assert {(run.target_kind, run.model) for run in runs} == _EXPECTED_FIT_PAIRS
+    assert len(runs) == 3
 
 
 def test_checkpoint_selection_uses_validation_not_test():
@@ -49,9 +48,9 @@ def test_checkpoint_selection_uses_validation_not_test():
         ]
     )
 
-    selected = select_checkpoints(raw, [8])
+    selected = select_checkpoints(raw)
 
-    assert selected["step"].tolist() == [1]
+    assert selected["step"].tolist() == [1, 1]
 
 
 def test_checkpoint_selection_is_per_run_and_keeps_the_earliest_tie():
@@ -69,7 +68,7 @@ def test_checkpoint_selection_is_per_run_and_keeps_the_earliest_tie():
         ]
     ).sample(frac=1, random_state=0)
 
-    selected = select_checkpoints(raw, [4, 8]).sort_values(["train_size", "target_seed"])
+    selected = select_checkpoints(raw).sort_values(["train_size", "target_seed"])
 
     assert selected["step"].tolist() == [1, 1, 1, 2]
 
@@ -88,6 +87,7 @@ def test_learning_rate_selection_is_per_representation_and_uses_validation():
     )
 
     selected = select_evaluations(checkpoints).set_index("model")
+    assert selected.lr.equals(selected.selected_lr)
     assert selected["selected_lr"].to_dict() == {
         "symmetric": 0.1,
         "triangular-gram": 0.01,
@@ -138,13 +138,14 @@ def test_monotone_model_trains_with_finite_gradients_and_metrics():
     )
     model = make_seeded_model(SpectralNeuron, 2, 3, n_monotone=1, seed=1)
     initial = model.feature_tril.detach().clone()
-    metrics = fit(
+    events = fit(
         task,
         model,
         lr=1e-2,
         checkpoints=(8, 16, 32),
     )
 
+    metrics = fts.collect_pd(events)
     assert metrics["train_size"].tolist() == [8, 16, 32]
     assert np.isfinite(metrics[["val_rmse", "test_rmse", "train_seconds"]]).all().all()
     off_diagonal = ~model.embedding.diagonal

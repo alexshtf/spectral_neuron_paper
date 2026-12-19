@@ -5,7 +5,7 @@ the selection of checkpoints and learning rates before aggregating scores
 across seeds.
 """
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal
 
@@ -57,12 +57,14 @@ def summarize_quantiles(
     a model, dimension and training size. The column `n` counts the runs
     contributing to that point.
     """
-    metrics = tuple(metrics)
-    aggregations: dict[str, tuple[str, str | Callable]] = {}
-    for metric in metrics:
-        aggregations[f"median_{metric}"] = (metric, "median")
-        aggregations[f"q25_{metric}"] = (metric, lambda s: s.quantile(0.25))
-        aggregations[f"q75_{metric}"] = (metric, lambda s: s.quantile(0.75))
-    aggregations["n"] = (metrics[0], "size")
-
-    return rows.groupby(list(group_columns)).agg(**aggregations).reset_index()
+    groups = rows.groupby(list(group_columns))
+    scores = groups[list(metrics)]
+    return pd.concat(
+        [
+            scores.median().add_prefix("median_"),
+            scores.quantile(0.25).add_prefix("q25_"),
+            scores.quantile(0.75).add_prefix("q75_"),
+            groups.size().rename("n"),
+        ],
+        axis=1,
+    ).reset_index()
