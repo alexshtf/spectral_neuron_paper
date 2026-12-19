@@ -88,43 +88,22 @@ def _parse_numerics(chunk: pd.DataFrame) -> np.ndarray:
 
     The smallest representable integer, `MISSING_NUMERIC`, denotes an empty field.
     """
-    raw = chunk.loc[:, NUMERIC_COLUMNS].to_numpy(dtype=np.float64)
-    present = ~np.isnan(raw)
-    values = np.full(raw.shape, MISSING_NUMERIC, dtype=np.int32)
-    values[present] = raw[present].astype(np.int32)
-    return values
+    return chunk.loc[:, NUMERIC_COLUMNS].fillna(MISSING_NUMERIC).to_numpy(dtype=np.int32)
 
 
 def _parse_categories(chunk: pd.DataFrame) -> np.ndarray:
-    """Decode one field at a time so that only one column of temporary strings is needed."""
+    """Decode each column of eight-digit hexadecimal hashes as big-endian integers.
+
+    Zero denotes a missing field. As in the original experiments, we
+    map the all-zero hash to 1, so it shares an ID with `00000001`.
+    """
     ids = np.empty((len(chunk), NUM_CATEGORICAL_FIELDS), dtype=np.uint32)
     for i, column in enumerate(CATEGORICAL_COLUMNS):
-        hashes = chunk[column].fillna("").to_numpy(dtype="S8")
-        ids[:, i] = _parse_hex(hashes)
+        field = chunk[column]
+        hashes = field.fillna("00000000").to_numpy(dtype="S8")
+        values = np.frombuffer(bytes.fromhex(hashes), dtype=">u4")
+        ids[:, i] = np.where(field.isna(), 0, np.maximum(values, 1))
     return ids
-
-
-_HEX_VALUE = np.zeros(256, dtype=np.uint8)
-_HEX_VALUE[ord("0") : ord("9") + 1] = np.arange(10)
-_HEX_VALUE[ord("a") : ord("f") + 1] = np.arange(10, 16)
-_HEX_VALUE[ord("A") : ord("F") + 1] = np.arange(10, 16)
-
-
-def _parse_hex(hashes: np.ndarray) -> np.ndarray:
-    """Convert eight-digit hexadecimal hashes to unsigned integers.
-
-    Reserving zero for missing values maps the two hashes `00000000` and
-    `00000001` to the same integer, 1. We vectorize the conversion over
-    rows, processing one digit position at a time.
-    """
-    encoded = hashes.view(np.uint8).reshape(-1, 8)
-    present = encoded[:, 0] != 0
-    parsed = np.zeros(len(encoded), dtype=np.uint32)
-    for column in encoded.T:
-        parsed = (parsed << 4) | _HEX_VALUE[column]
-    parsed[present & (parsed == 0)] = 1
-    parsed[~present] = 0
-    return parsed
 
 
 @dataclass(frozen=True)

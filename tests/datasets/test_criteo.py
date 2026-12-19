@@ -28,8 +28,8 @@ from tests.datasets.criteo_sample import write_tiny_criteo
 # Field encodings with hand-built vocabularies
 
 
-def test_winner_style_numeric_buckets():
-    values = np.array([np.nan, -1, 0, 1, 2, 3, np.e**3])
+def test_logarithmic_buckets_keep_small_integers():
+    values = np.array([MISSING_NUMERIC, -1, 0, 1, 2, 3, 21], dtype=np.int32)
     buckets = _bucket_numeric(values)
 
     assert buckets.tolist() == [0, -1, 0, 1, 2, 3, 11]
@@ -38,11 +38,7 @@ def test_winner_style_numeric_buckets():
 def test_bucket_ids_distinguish_missing_unknown_and_observed_values():
     minimums = np.zeros(NUM_NUMERIC_FIELDS, dtype=np.int32)
     maximums = np.full(NUM_NUMERIC_FIELDS, 5, dtype=np.int32)
-    preprocessor = BucketPreprocessor(
-        minimums,
-        maximums,
-        _categorical_vocabularies(),
-    )
+    preprocessor = BucketPreprocessor(_categorical_vocabularies(), minimums, maximums)
     numerics = np.full((4, NUM_NUMERIC_FIELDS), 7, dtype=np.int32)
     numerics[:, 0] = [MISSING_NUMERIC, -1, 3, 7]
     categoricals = np.full((4, NUM_CATEGORICAL_FIELDS), 7, dtype=np.uint32)
@@ -97,6 +93,13 @@ def _categorical_vocabularies() -> tuple[np.ndarray, ...]:
 def test_prepare_corpus_streams_zstd_source(tmp_path):
     raw_path = tmp_path / "train.txt"
     write_tiny_criteo(raw_path, rows=17)
+    # Include an empty category, the two hashes that share ID 1 and a high-bit hash.
+    lines = raw_path.read_text().splitlines()
+    for i, value in enumerate(["", "00000000", "00000001", "ABCDef01"]):
+        fields = lines[i].split("\t")
+        fields[1 + NUM_NUMERIC_FIELDS] = value
+        lines[i] = "\t".join(fields)
+    raw_path.write_text("\n".join(lines) + "\n")
     compressed_path = _compress_zstd(raw_path)
 
     corpus = prepare_corpus(compressed_path, tmp_path / "cache", chunk_size=5)
@@ -106,6 +109,8 @@ def test_prepare_corpus_streams_zstd_source(tmp_path):
         corpus.labels(),
         [int(row % 4 == 0) for row in range(17)],
     )
+    np.testing.assert_array_equal(corpus.categoricals()[:4, 0], [0, 1, 1, 0xABCDEF01])
+    np.testing.assert_array_equal(corpus.numerics()[:2, 2], [MISSING_NUMERIC, 3])
     assert not raw_path.exists()
 
 
@@ -114,6 +119,18 @@ def _compress_zstd(path: Path) -> Path:
     compressed.write_bytes(zstd.compress(path.read_bytes(), level=3))
     path.unlink()
     return compressed
+
+
+def test_bucket_field_missing_throughout_the_fit_sample(tmp_path):
+    raw_path = tmp_path / "train.txt"
+    write_tiny_criteo(raw_path, rows=2)
+    corpus = prepare_corpus(raw_path, tmp_path / "cache")
+    # The third integer is missing in the only training row.
+    paths = fit_preprocessors(corpus, ("bucket",), sample_size=1, sample_seed=0, min_count=1)
+    encoder = load_preprocessor(paths["bucket"])
+    ids, _ = encoder.encode(corpus.numerics(), corpus.categoricals())
+    assert encoder.field_sizes[2] == 2
+    assert ids[:, 2].tolist() == [0, 1]
 
 
 def test_hybrid_preprocessor_fits_sampled_positive_statistics(tmp_path):

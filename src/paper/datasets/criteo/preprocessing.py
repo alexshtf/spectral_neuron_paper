@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import ClassVar, Literal
 
 import numpy as np
+import pandas as pd
 
 from paper.datasets.corpus import Progress
 from paper.io import atomic_path
@@ -130,12 +131,8 @@ def _fit_numeric_preprocessors(
 
     preprocessors: dict[PreprocessingKind, Preprocessor] = {}
     if "bucket" in kinds:
-        minimums, maximums = zip(*bucket_fields, strict=True)
-        preprocessors["bucket"] = BucketPreprocessor(
-            np.asarray(minimums, dtype=np.int32),
-            np.asarray(maximums, dtype=np.int32),
-            categorical_vocabularies,
-        )
+        minimums, maximums = np.asarray(bucket_fields, dtype=np.int32).T
+        preprocessors["bucket"] = BucketPreprocessor(categorical_vocabularies, minimums, maximums)
     if "hybrid" in kinds:
         negative_values, positive_mean, positive_scale = zip(*hybrid_fields, strict=True)
         preprocessors["hybrid"] = HybridPreprocessor(
@@ -151,6 +148,9 @@ def _bucket_statistics(values: np.ndarray) -> tuple[int, int]:
     """Record the inclusive range of buckets occupied by nonmissing training values."""
     present = values != MISSING_NUMERIC
     buckets = _bucket_numeric(values[present])
+    # An empty range reserves just the missing and unknown IDs.
+    if not len(buckets):
+        return 0, -1
     return int(buckets.min()), int(buckets.max())
 
 
@@ -188,6 +188,7 @@ def _save_preprocessor(preprocessor: Preprocessor, path: Path) -> None:
             )
 
 
+@dataclass(frozen=True)
 class Preprocessor(ABC):
     """A mapping from raw field values to indices in a shared embedding table.
 
@@ -213,8 +214,7 @@ class Preprocessor(ABC):
         for i, vocabulary in enumerate(self.categorical_vocabularies):
             field = i + NUM_NUMERIC_FIELDS
             values = categoricals[..., i]
-            positions, known = _lookup_vocabulary(values, vocabulary)
-            local = np.where(known, positions + 2, 1)
+            local = 2 + _lookup_vocabulary(values, vocabulary)
             ids[..., field] = np.where(values == 0, 0, local)
         return ids, weights
 
@@ -253,7 +253,6 @@ class BucketPreprocessor(Preprocessor):
 
     numeric_minimums: np.ndarray
     numeric_maximums: np.ndarray
-    categorical_vocabularies: tuple[np.ndarray, ...]
     kind: ClassVar[PreprocessingKind] = "bucket"
 
     def encode_numeric(self, values, ids):
@@ -274,18 +273,9 @@ def _bucket_numeric(values: np.ndarray) -> np.ndarray:
     The logarithm is natural. The caller uses the raw values to distinguish
     missing entries from zeros.
     """
-    values = np.asarray(values)
-    if np.issubdtype(values.dtype, np.integer):
-        present = values != MISSING_NUMERIC
-    else:
-        present = ~np.isnan(values)
-    numeric = values.astype(np.float64)
-    small = present & (numeric <= 2)
-    large = present & ~small
-
-    buckets = np.zeros(values.shape, dtype=np.int32)
-    buckets[small] = numeric[small].astype(np.int32)
-    buckets[large] = np.floor(np.square(np.log(numeric[large]))).astype(np.int32) + 2
+    buckets = np.where(values == MISSING_NUMERIC, 0, values)
+    large = values > 2
+    buckets[large] = np.floor(np.log(values[large]) ** 2).astype(np.int32) + 2
     return buckets
 
 
@@ -302,7 +292,6 @@ class HybridPreprocessor(Preprocessor):
     The last ID is shared by the positive values.
     """
 
-    categorical_vocabularies: tuple[np.ndarray, ...]
     negative_values: tuple[np.ndarray, ...]
     positive_mean: np.ndarray
     positive_scale: np.ndarray
@@ -312,8 +301,7 @@ class HybridPreprocessor(Preprocessor):
         weights = np.ones(values.shape, dtype=np.float32)
         for i, vocabulary in enumerate(self.negative_values):
             x = values[..., i]
-            positions, known = _lookup_vocabulary(x, vocabulary)
-            local = np.where(known, 3 + positions, 2)
+            local = 3 + _lookup_vocabulary(x, vocabulary)
             local[x == MISSING_NUMERIC] = 0
             local[x == 0] = 1
             positive = x > 0
@@ -330,13 +318,6 @@ class HybridPreprocessor(Preprocessor):
         return np.array([len(values) + 4 for values in self.negative_values])
 
 
-def _lookup_vocabulary(
-    values: np.ndarray,
-    vocabulary: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Return insertion indices and a mask that marks exact matches in the vocabulary."""
-    positions = np.searchsorted(vocabulary, values)
-    in_bounds = positions < len(vocabulary)
-    known = np.zeros(values.shape, dtype=bool)
-    known[in_bounds] = vocabulary[positions[in_bounds]] == values[in_bounds]
-    return positions, known
+def _lookup_vocabulary(values: np.ndarray, vocabulary: np.ndarray) -> np.ndarray:
+    """Return zero-based positions, using −1 for any value absent from the vocabulary."""
+    return pd.Index(vocabulary).get_indexer(values.ravel()).reshape(values.shape)
