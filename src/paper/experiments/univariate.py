@@ -1,3 +1,5 @@
+"""Fit general and monotone curves, with and without a monotone model constraint."""
+
 from functools import partial
 
 from paper.experiments import synthetic

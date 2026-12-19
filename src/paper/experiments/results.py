@@ -1,3 +1,5 @@
+"""Parquet files for raw runs and per-curve statistics for the notebooks."""
+
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Literal
@@ -21,12 +23,29 @@ def result_path(
     return directory / f"{name}_{profile}{suffix}.parquet"
 
 
+def write_results(rows: pd.DataFrame, path: Path, *, write_mode: WriteMode = "overwrite") -> None:
+    """Replace the results file atomically, optionally adding a model family.
+
+    Only the small scaling tables are run in shards. Appending rewrites the
+    whole table so the previous file stays readable until the write succeeds.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if write_mode == "append" and path.exists():
+        previous = pd.read_parquet(path)
+        if not previous.columns.equals(rows.columns):
+            raise ValueError("cannot append results with different columns")
+        rows = pd.concat([previous, rows], ignore_index=True)
+    with atomic_path(path) as partial:
+        rows.to_parquet(partial, index=False, compression="zstd")
+
+
 def summarize_quantiles(
     rows: pd.DataFrame,
     *,
     group_columns: Sequence[str],
     metrics: Sequence[str],
 ) -> pd.DataFrame:
+    """Report the median, quartiles and number of runs at each point on a curve."""
     metrics = tuple(metrics)
     aggregations: dict[str, tuple[str, str | Callable]] = {}
     for metric in metrics:
@@ -36,15 +55,3 @@ def summarize_quantiles(
     aggregations["n"] = (metrics[0], "size")
 
     return rows.groupby(list(group_columns)).agg(**aggregations).reset_index()
-
-
-def write_results(rows: pd.DataFrame, path: Path, *, write_mode: WriteMode = "overwrite") -> None:
-    """Only the small scaling tables are written in model-family shards."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if write_mode == "append" and path.exists():
-        previous = pd.read_parquet(path)
-        if not previous.columns.equals(rows.columns):
-            raise ValueError("cannot append results with different columns")
-        rows = pd.concat([previous, rows], ignore_index=True)
-    with atomic_path(path) as partial:
-        rows.to_parquet(partial, index=False, compression="zstd")

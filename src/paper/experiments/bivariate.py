@@ -1,3 +1,5 @@
+"""Fit general surfaces and compare constraints for targets monotone in the last input."""
+
 from functools import partial
 
 from paper.experiments import synthetic

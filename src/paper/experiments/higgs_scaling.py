@@ -1,3 +1,10 @@
+"""Compare dense classifiers on the same stream of standardized HIGGS events.
+
+The linear baseline has one capacity. Each spectral matrix dimension sets
+a parameter budget for one-, two- and three-hidden-layer MLPs. The summary
+includes their actual counts because hidden widths must be integers.
+"""
+
 from functools import partial
 from pathlib import Path
 from typing import TextIO
@@ -27,6 +34,97 @@ from paper.models import (
 
 _MLP_DEPTHS = {"mlp-1": 1, "mlp-2": 2, "mlp-3": 3}
 
+
+def main(argv: list[str] | None = None) -> None:
+    args = build_arg_parser().parse_args(argv)
+    scaling.run_cli("higgs_scaling", args, PROFILES, run_profile)
+
+
+def run_profile(
+    profile: Profile,
+    *,
+    raw_path: Path,
+    cache_dir: Path,
+    layout: HiggsLayout = OFFICIAL_LAYOUT,
+    chunk_size: int = 250_000,
+    workers: int = 1,
+    variant: str | None = None,
+    progress: bool = False,
+    progress_file: TextIO | None = None,
+) -> pd.DataFrame:
+    """Prepare the corpus and all data orders once before distributing trajectories."""
+    specs = HiggsModelSpec.grid(profile, variant)
+    corpus = prepare_corpus(
+        raw_path,
+        cache_dir,
+        layout=layout,
+        chunk_size=chunk_size,
+        progress=progress,
+        progress_file=progress_file,
+    )
+    profile.prepare_orders(corpus)
+    return scaling.run_grid(
+        profile,
+        specs,
+        partial(prepare_run, corpus=corpus, batch_size=profile.batch_size),
+        train_pool_size=corpus.train_stop,
+        workers=workers,
+        progress=progress,
+        progress_file=progress_file,
+    )
+
+
+def prepare_run(
+    run: Run[HiggsModelSpec], *, corpus: HiggsCorpus, batch_size: int
+) -> tuple[HiggsTask, nn.Module]:
+    """Recreate a trajectory from its data seed and initialization seed."""
+    task = HiggsTask(corpus, run.data_seed, batch_size)
+    model = make_seeded_model(run.model_spec.make_model, seed=run.init_seed)
+    return task, model
+
+
+def summarize_results(
+    raw: pd.DataFrame, profile: Profile, variant: str | None = None
+) -> pd.DataFrame:
+    """Join test score quantiles to the actual widths and parameter counts."""
+    specs = HiggsModelSpec.grid(profile, variant)
+    summary = scaling.summarize_results(raw, profile, specs)
+    capacities = pd.DataFrame(spec.capacity for spec in specs)
+    return summary.merge(capacities, on=["model", "dim"])
+
+
+class HiggsModelSpec(scaling.ModelSpec):
+    """Use dim as the spectral dimension or as the reference size for an MLP."""
+
+    scaled = (*_MLP_DEPTHS, "spectral")
+
+    def make_model(self, input_dim: int = NUM_FEATURES) -> nn.Module:
+        if self.variant == "spectral":
+            return SpectralNeuron(input_dim, self.dim)
+        return make_mlp(input_dim, self.width(input_dim), self.depth)
+
+    @property
+    def capacity(self) -> dict:
+        width = self.width(NUM_FEATURES)
+        if self.depth:
+            count = mlp_parameter_count(NUM_FEATURES, width, self.depth)
+        elif self.variant == "spectral":
+            count = spectral_parameter_count(NUM_FEATURES, self.dim)
+        else:
+            count = NUM_FEATURES + 1
+        return dict(model=self.variant, dim=self.dim, width=width, num_parameters=count)
+
+    def width(self, input_dim: int) -> int:
+        if not self.depth:
+            return 0
+        target = spectral_parameter_count(input_dim, self.dim)
+        return matched_mlp_width(input_dim, self.depth, target)
+
+    @property
+    def depth(self) -> int:
+        return _MLP_DEPTHS.get(self.variant, 0)
+
+
 PROFILES: dict[str, Profile] = {
     "sanity": Profile(
         train_sizes=(2**10,),
@@ -55,96 +153,8 @@ PROFILES: dict[str, Profile] = {
     ),
 }
 
-
-class HiggsModelSpec(scaling.ModelSpec):
-    scaled = (*_MLP_DEPTHS, "spectral")
-
-    @property
-    def depth(self) -> int:
-        return _MLP_DEPTHS.get(self.variant, 0)
-
-    def width(self, input_dim: int) -> int:
-        if not self.depth:
-            return 0
-        target = spectral_parameter_count(input_dim, self.dim)
-        return matched_mlp_width(input_dim, self.depth, target)
-
-    @property
-    def capacity(self) -> dict:
-        width = self.width(NUM_FEATURES)
-        if self.depth:
-            count = mlp_parameter_count(NUM_FEATURES, width, self.depth)
-        elif self.variant == "spectral":
-            count = spectral_parameter_count(NUM_FEATURES, self.dim)
-        else:
-            count = NUM_FEATURES + 1
-        return dict(model=self.variant, dim=self.dim, width=width, num_parameters=count)
-
-    def make_model(self, input_dim: int = NUM_FEATURES) -> nn.Module:
-        if self.variant == "spectral":
-            return SpectralNeuron(input_dim, self.dim)
-        return make_mlp(input_dim, self.width(input_dim), self.depth)
-
-
-def prepare_run(
-    run: Run[HiggsModelSpec], *, corpus: HiggsCorpus, batch_size: int
-) -> tuple[HiggsTask, nn.Module]:
-    task = HiggsTask(corpus, run.data_seed, batch_size)
-    model = make_seeded_model(run.model_spec.make_model, seed=run.init_seed)
-    return task, model
-
-
-def run_profile(
-    profile: Profile,
-    *,
-    raw_path: Path,
-    cache_dir: Path,
-    layout: HiggsLayout = OFFICIAL_LAYOUT,
-    chunk_size: int = 250_000,
-    workers: int = 1,
-    variant: str | None = None,
-    progress: bool = False,
-    progress_file: TextIO | None = None,
-) -> pd.DataFrame:
-    specs = HiggsModelSpec.grid(profile, variant)
-    corpus = prepare_corpus(
-        raw_path,
-        cache_dir,
-        layout=layout,
-        chunk_size=chunk_size,
-        progress=progress,
-        progress_file=progress_file,
-    )
-    profile.prepare_orders(corpus)
-    return scaling.run_grid(
-        profile,
-        specs,
-        partial(prepare_run, corpus=corpus, batch_size=profile.batch_size),
-        train_pool_size=corpus.train_stop,
-        workers=workers,
-        progress=progress,
-        progress_file=progress_file,
-    )
-
-
 VARIANTS = HiggsModelSpec.variants()
-
-
-def summarize_results(
-    raw: pd.DataFrame, profile: Profile, variant: str | None = None
-) -> pd.DataFrame:
-    specs = HiggsModelSpec.grid(profile, variant)
-    summary = scaling.summarize_results(raw, profile, specs)
-    capacities = pd.DataFrame(spec.capacity for spec in specs)
-    return summary.merge(capacities, on=["model", "dim"])
-
-
 build_arg_parser = partial(scaling.build_arg_parser, PROFILES, VARIANTS, 250_000)
-
-
-def main(argv: list[str] | None = None) -> None:
-    args = build_arg_parser().parse_args(argv)
-    scaling.run_cli("higgs_scaling", args, PROFILES, run_profile)
 
 
 if __name__ == "__main__":

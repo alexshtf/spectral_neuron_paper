@@ -1,3 +1,5 @@
+"""Check rate selection on ties and failed seeds, then recover the corresponding rows."""
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -25,30 +27,6 @@ def test_learning_rate_selection_uses_median_validation_score_and_lower_ties():
     ]
 
 
-def test_rows_at_learning_rates_keeps_only_the_selected_candidate():
-    rows = pd.DataFrame(
-        {
-            "curve": ["a", "a", "b"],
-            "lr": [0.01, 0.1, 0.1],
-            "value": [1, 2, 3],
-        }
-    )
-    learning_rates = pd.DataFrame(
-        {"curve": ["a", "b"], "selected_lr": [0.1, 0.1]}
-    )
-
-    selected = select_rows_at_learning_rates(
-        rows,
-        learning_rates,
-        curve_columns=["curve"],
-    )
-
-    assert selected[["curve", "value"]].to_dict("records") == [
-        {"curve": "a", "value": 2},
-        {"curve": "b", "value": 3},
-    ]
-
-
 def test_learning_rate_is_rejected_if_any_validation_trial_is_nonfinite():
     tuning = pd.DataFrame(
         {
@@ -66,3 +44,25 @@ def test_learning_rate_is_rejected_if_any_validation_trial_is_nonfinite():
         )
 
     assert selected["selected_lr"].tolist() == [0.1]
+
+
+def test_rows_at_learning_rates_keeps_only_the_selected_candidate():
+    rows = pd.DataFrame(
+        {
+            "curve": ["a", "a", "b"],
+            "lr": [0.01, 0.1, 0.1],
+            "value": [1, 2, 3],
+        }
+    )
+    learning_rates = pd.DataFrame({"curve": ["a", "b"], "selected_lr": [0.1, 0.1]})
+
+    selected = select_rows_at_learning_rates(
+        rows,
+        learning_rates,
+        curve_columns=["curve"],
+    )
+
+    assert selected[["curve", "value"]].to_dict("records") == [
+        {"curve": "a", "value": 2},
+        {"curve": "b", "value": 3},
+    ]

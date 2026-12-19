@@ -21,6 +21,18 @@ EXPERIMENT = Experiment("train_days", len(FEATURES), REGRESSION_OBJECTIVE, 1e-5)
 PROFILES = profiles((4, 8, 16, 32, 64, 128, 256, 512, 1024))
 
 
+def main(argv: list[str] | None = None) -> None:
+    args = cli_parser(PROFILES, DEFAULT_DATA).parse_args(argv)
+    results = run_profile(
+        PROFILES[args.profile],
+        data=args.data.expanduser(),
+        workers=args.workers,
+        progress=not args.quiet,
+    )
+    out = args.out or result_path("nist", args.profile, directory=args.out_dir)
+    write_results(results, out)
+
+
 def run_profile(
     profile: Profile,
     *,
@@ -28,6 +40,10 @@ def run_profile(
     workers: int = 1,
     progress: bool = False,
 ) -> pd.DataFrame:
+    """Share the sorted minute array across workers for the lifetime of the grid.
+
+    Record the dates of the two holdouts so we can check which seasons they cover.
+    """
     with TemporaryDirectory() as directory:
         split = prepare_split(data, Path(directory))
         if max(profile.train_sizes) > split.pool_size:
@@ -46,12 +62,4 @@ def run_profile(
 
 
 if __name__ == "__main__":
-    args = cli_parser(PROFILES, DEFAULT_DATA).parse_args()
-    results = run_profile(
-        PROFILES[args.profile],
-        data=args.data.expanduser(),
-        workers=args.workers,
-        progress=not args.quiet,
-    )
-    out = args.out or result_path("nist", args.profile, directory=args.out_dir)
-    write_results(results, out)
+    main()

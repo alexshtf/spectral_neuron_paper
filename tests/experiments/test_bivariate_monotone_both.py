@@ -1,23 +1,11 @@
+"""Fit both constrained inputs and compare the serial and parallel entry points."""
+
 from dataclasses import replace
 from io import StringIO
 
 import pandas as pd
 
 from paper.experiments import bivariate_monotone_both, synthetic
-
-
-def _tiny_profile():
-    return replace(
-        bivariate_monotone_both.PROFILES["sanity"],
-        complexities=(4,),
-        target_seeds=range(1),
-        init_seeds=range(1),
-        dims=(3,),
-        lrs=(1e-2,),
-        train_sizes=(4, 8),
-        batch_size=4,
-        noise_stds=(0.0, 0.1),
-    )
 
 
 def test_profile_fits_both_monotone_features_and_reports_progress(monkeypatch):
@@ -58,3 +46,17 @@ def test_parallel_cli_matches_serial_profile(tmp_path, monkeypatch):
 
     synthetic.validate_raw(parallel, profile)
     pd.testing.assert_frame_equal(serial, parallel)
+
+
+def _tiny_profile():
+    return replace(
+        bivariate_monotone_both.PROFILES["sanity"],
+        complexities=(4,),
+        target_seeds=range(1),
+        init_seeds=range(1),
+        dims=(3,),
+        lrs=(1e-2,),
+        train_sizes=(4, 8),
+        batch_size=4,
+        noise_stds=(0.0, 0.1),
+    )

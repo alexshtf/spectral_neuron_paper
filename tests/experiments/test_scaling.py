@@ -1,3 +1,7 @@
+"""Follow a validation choice from a checkpoint to a retrained trajectory and a curve."""
+
+from itertools import product
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -23,91 +27,7 @@ PROFILE = Profile(TRAIN_SIZES, (3,), LEARNING_RATES, TUNING_SEEDS, EVALUATION_SE
 SPECS = ModelSpec.grid(PROFILE)
 
 
-@pytest.fixture
-def complete_raw() -> pd.DataFrame:
-    rows = []
-    for spec in SPECS:
-        for size in TRAIN_SIZES:
-            common = dict(train_pool_size=20, model=spec.variant, dim=spec.dim, train_size=size)
-            for lr in LEARNING_RATES:
-                for data, init in TUNING_SEEDS:
-                    rows.append(
-                        dict(
-                            **common,
-                            phase="tuning",
-                            data_seed=data,
-                            init_seed=init,
-                            lr=lr,
-                            val_logloss=size / 100 + lr,
-                        )
-                    )
-            for data, init in EVALUATION_SEEDS:
-                rows.append(
-                    dict(
-                        **common,
-                        phase="evaluation",
-                        data_seed=data,
-                        init_seed=init,
-                        lr=LEARNING_RATES[0],
-                        test_logloss=2 * init - 3,
-                        test_brier=0.25,
-                    )
-                )
-    return pd.DataFrame(rows)[RAW_COLUMNS]
-
-
-def _validate(raw: pd.DataFrame) -> pd.DataFrame:
-    return select_evaluations(raw, PROFILE, SPECS)
-
-
-def _tuning() -> pd.DataFrame:
-    rows = []
-    scores = {
-        10: {0.01: (0.4, 0.4), 0.1: (0.3, 0.5)},
-        20: {0.01: (np.nan, np.inf), 0.1: (0.2, 0.3)},
-        30: {0.01: (0.1, 0.2), 0.1: (0.4, 0.5)},
-    }
-    for train_size, lr_scores in scores.items():
-        for lr, values in lr_scores.items():
-            for init_seed, score in enumerate(values):
-                rows.append(
-                    {
-                        "model": "spectral",
-                        "dim": 3,
-                        "train_size": train_size,
-                        "lr": lr,
-                        "init_seed": init_seed,
-                        "val_logloss": score,
-                    }
-                )
-    return pd.DataFrame(rows)
-
-
-@pytest.mark.parametrize(("phase", "sizes"), [("tuning", (3, 5, 7)), ("evaluation", (3, 7))])
-def test_scaling_reads_only_the_requested_split_and_checkpoints(phase, sizes):
-    batch = (torch.zeros(1, 1),), torch.zeros(1, 1)
-    seen = []
-    calls = []
-
-    class Task:
-        def train_batches(self, max_examples):
-            for i in range(max_examples):
-                seen.append(i)
-                yield batch
-
-        def val_batches(self):
-            calls.append(("tuning", len(seen)))
-            yield batch
-
-        def test_batches(self):
-            calls.append(("evaluation", len(seen)))
-            yield batch
-
-    run = Run(0, ModelSpec("linear"), 0.1, 0, sizes)
-    history = run_one(run, prepare_run=lambda _: (Task(), torch.nn.Linear(1, 1)), phase=phase)
-    assert seen == list(range(7))
-    assert calls == [(phase, size) for size in sizes]
-    assert history.train_size.tolist() == list(sizes)
+# Combining checkpoints into evaluation runs
 
 
 def test_evaluation_runs_coalesce_checkpoints_with_the_same_learning_rate():
@@ -131,14 +51,63 @@ def test_evaluation_runs_coalesce_checkpoints_with_the_same_learning_rate():
     assert {run.init_seed for run in runs} == {5}
 
 
-def test_summary_uses_validation_to_select_rates_and_aggregates_evaluation_seeds(complete_raw):
-    summary = summarize_results(complete_raw, PROFILE, SPECS)
-    assert len(summary) == len(SPECS) * len(TRAIN_SIZES)
-    assert summary.selected_lr.eq(0.01).all()
-    assert summary.n.eq(2).all()
-    assert summary.median_test_logloss.eq(2).all()
-    assert summary.q25_test_logloss.eq(1.5).all()
-    assert summary.q75_test_logloss.eq(2.5).all()
+def _tuning() -> pd.DataFrame:
+    """The lower rate ties at 10, fails at 20 and wins at 30."""
+    scores = {
+        10: {0.01: (0.4, 0.4), 0.1: (0.3, 0.5)},
+        20: {0.01: (np.nan, np.inf), 0.1: (0.2, 0.3)},
+        30: {0.01: (0.1, 0.2), 0.1: (0.4, 0.5)},
+    }
+    return pd.DataFrame(
+        dict(model="spectral", dim=3, train_size=size, lr=lr, init_seed=seed, val_logloss=score)
+        for size, by_rate in scores.items()
+        for lr, values in by_rate.items()
+        for seed, score in enumerate(values)
+    )
+
+
+# Which split is evaluated at each checkpoint
+
+
+@pytest.mark.parametrize(("phase", "sizes"), [("tuning", (3, 5, 7)), ("evaluation", (3, 7))])
+def test_scaling_reads_only_the_requested_split_and_checkpoints(phase, sizes):
+    task = _RecordingTask()
+    run = Run(0, ModelSpec("linear"), 0.1, 0, sizes)
+    history = run_one(run, prepare_run=lambda _: (task, torch.nn.Linear(1, 1)), phase=phase)
+    assert task.seen == list(range(7))
+    assert task.calls == [(phase, size) for size in sizes]
+    assert history.train_size.tolist() == list(sizes)
+
+
+class _RecordingTask:
+    """Count training examples consumed before each split is read."""
+
+    def __init__(self):
+        self.batch = (torch.zeros(1, 1),), torch.zeros(1, 1)
+        self.seen = []
+        self.calls = []
+
+    def train_batches(self, max_examples):
+        for i in range(max_examples):
+            self.seen.append(i)
+            yield self.batch
+
+    def val_batches(self):
+        self.calls.append(("tuning", len(self.seen)))
+        yield self.batch
+
+    def test_batches(self):
+        self.calls.append(("evaluation", len(self.seen)))
+        yield self.batch
+
+
+# Auditing the full table and summarizing held-out scores
+
+
+def test_rejects_mixed_training_pools(complete_raw):
+    complete_raw.loc[0, "train_pool_size"] = 100
+    with pytest.raises(ValueError, match="training pools"):
+        _validate(complete_raw)
 
 
 @pytest.mark.parametrize("phase", ["tuning", "evaluation"])
@@ -150,12 +119,6 @@ def test_rejects_incomplete_duplicate_and_unexpected_fits(complete_raw, phase):
     for invalid in (complete_raw.drop(index), duplicate, wrong_seed):
         with pytest.raises(ValueError, match=phase):
             _validate(invalid)
-
-
-def test_rejects_mixed_training_pools(complete_raw):
-    complete_raw.loc[0, "train_pool_size"] = 100
-    with pytest.raises(ValueError, match="training pools"):
-        _validate(complete_raw)
 
 
 def test_validate_results_separates_phase_metrics(complete_raw):
@@ -204,3 +167,49 @@ def test_validate_results_checks_selected_and_finite_learning_rates(complete_raw
     wrong_lr.loc[evaluation_curve, "lr"] = LEARNING_RATES[-1]
     with pytest.raises(ValueError, match="learning rates"):
         _validate(wrong_lr)
+
+
+def test_summary_uses_validation_to_select_rates_and_aggregates_evaluation_seeds(complete_raw):
+    summary = summarize_results(complete_raw, PROFILE, SPECS)
+    assert len(summary) == len(SPECS) * len(TRAIN_SIZES)
+    assert summary.selected_lr.eq(0.01).all()
+    assert summary.n.eq(2).all()
+    assert summary.median_test_logloss.eq(2).all()
+    assert summary.q25_test_logloss.eq(1.5).all()
+    assert summary.q75_test_logloss.eq(2.5).all()
+
+
+def _validate(raw: pd.DataFrame) -> pd.DataFrame:
+    return select_evaluations(raw, PROFILE, SPECS)
+
+
+@pytest.fixture
+def complete_raw() -> pd.DataFrame:
+    """The lower rate wins at both budgets. Evaluation scores 1 and 3 have median 2."""
+    rows = []
+    for spec, size in product(SPECS, TRAIN_SIZES):
+        common = dict(train_pool_size=20, model=spec.variant, dim=spec.dim, train_size=size)
+        for lr, (data, init) in product(LEARNING_RATES, TUNING_SEEDS):
+            rows.append(
+                dict(
+                    **common,
+                    phase="tuning",
+                    data_seed=data,
+                    init_seed=init,
+                    lr=lr,
+                    val_logloss=size / 100 + lr,
+                )
+            )
+        for data, init in EVALUATION_SEEDS:
+            rows.append(
+                dict(
+                    **common,
+                    phase="evaluation",
+                    data_seed=data,
+                    init_seed=init,
+                    lr=LEARNING_RATES[0],
+                    test_logloss=2 * init - 3,
+                    test_brier=0.25,
+                )
+            )
+    return pd.DataFrame(rows)[RAW_COLUMNS]

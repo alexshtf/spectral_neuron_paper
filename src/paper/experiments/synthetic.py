@@ -1,3 +1,14 @@
+"""Fit random functions and measure approximation error at fixed sample budgets.
+
+A Run fixes the target, model, learning rate and random seeds. We train it
+once on a stream of examples and log both errors at every checkpoint. The
+test set measures the underlying function, even with noisy training labels.
+
+summarize_results uses only validation RMSE for both decisions. At each
+budget it chooses the best checkpoint so far for each run, then one rate
+across seeds. Only then do we summarize the selected test errors.
+"""
+
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
@@ -46,6 +57,8 @@ RAW_COLUMNS = [*RUN_ID_COLUMNS, "step", "train_size", *METRIC_COLUMNS]
 
 @dataclass(frozen=True)
 class FitSpec:
+    """Pair a target family with the number of inputs constrained to be monotone."""
+
     target_kind: TargetKind
     n_monotone: int
 
@@ -61,6 +74,8 @@ _DEFAULT_BATCH_SIZE = 32
 
 @dataclass(frozen=True)
 class Profile:
+    """A grid of fits and the sample counts at which to measure each one."""
+
     complexities: tuple[int, ...]
     target_seeds: range
     init_seeds: range
@@ -77,8 +92,181 @@ class Profile:
             raise ValueError("synthetic train sizes must be divisible by batch_size")
 
 
-def _train_sizes(*steps: int) -> tuple[int, ...]:
-    return tuple(_DEFAULT_BATCH_SIZE * step for step in steps)
+def run_profile(
+    profile: Profile,
+    *,
+    input_dim: int,
+    val_size: int = 4096,
+    test_size: int = 4096,
+    workers: int = 1,
+    progress: bool = False,
+    progress_file: TextIO | None = None,
+) -> pd.DataFrame:
+    """Run the grid and concatenate the checkpoint histories into the raw table."""
+    run = partial(
+        run_one, profile=profile, input_dim=input_dim, val_size=val_size, test_size=test_size
+    )
+    runs = run_many(
+        run,
+        RunGrid(profile),
+        workers=workers,
+        progress=progress,
+        unit="experiment",
+        progress_file=progress_file,
+    )
+    return pd.concat(runs, ignore_index=True)
+
+
+def run_one(
+    run: Run, *, profile: Profile, input_dim: int, val_size: int, test_size: int
+) -> pd.DataFrame:
+    """Pair a seeded target and validation set with a fresh training stream and model."""
+    spec = TargetSpec(run.fit.target_kind, run.complexity, run.target_seed)
+    task = make_synthetic_task(
+        make_target(spec, input_dim=input_dim),
+        input_dim=input_dim,
+        lower=spec.lower,
+        upper=spec.upper,
+        batch_size=profile.batch_size,
+        val_size=val_size,
+        test_size=test_size,
+        validation_seed=spec.seed,
+        train_seed=run.init_seed,
+        noise_std=run.noise_std,
+    )
+    model = make_seeded_model(
+        SpectralNeuron,
+        input_dim,
+        run.dim,
+        n_monotone=run.fit.n_monotone,
+        init_radius=max(abs(spec.lower), abs(spec.upper)),
+        seed=run.init_seed,
+    )
+    history = fit(task, model, lr=run.lr, checkpoints=profile.train_sizes)
+    return history.assign(**run.metadata(profile.batch_size)).loc[:, RAW_COLUMNS]
+
+
+def fit(
+    task: SyntheticTask, model: nn.Module, *, lr: float, checkpoints: Sequence[int]
+) -> pd.DataFrame:
+    """Attach validation and test RMSE to the same live model at each checkpoint."""
+    events = fts.pipe(
+        train_events(task, model, lr=lr, checkpoints=checkpoints, loss=REGRESSION_OBJECTIVE.loss),
+        fts.augment(fts.evaluate((task.x_val, task.y_val), metrics={"val_rmse": rmse})),
+        fts.augment(fts.evaluate((task.x_test, task.y_test), metrics={"test_rmse": rmse})),
+    )
+    return fts.collect_pd(events)
+
+
+@dataclass(frozen=True)
+class RunGrid:
+    """Iterate over the profile's Cartesian product without materializing every run."""
+
+    profile: Profile
+
+    def __len__(self) -> int:
+        return prod(map(len, self.axes))
+
+    def __iter__(self) -> Iterator[Run]:
+        return (Run(*point) for point in product(*self.axes))
+
+    @property
+    def axes(self):
+        p = self.profile
+        return p.dims, p.complexities, p.target_seeds, p.fits, p.noise_stds, p.lrs, p.init_seeds
+
+
+@dataclass(frozen=True)
+class Run:
+    """One trajectory. The initialization seed also fixes its stream of training examples."""
+
+    dim: int
+    complexity: int
+    target_seed: int
+    fit: FitSpec
+    noise_std: float
+    lr: float
+    init_seed: int
+
+    def metadata(self, batch_size: int) -> dict:
+        return dict(
+            model=self.fit.model,
+            target_kind=self.fit.target_kind,
+            complexity=self.complexity,
+            noise_std=self.noise_std,
+            n_monotone=self.fit.n_monotone,
+            dim=self.dim,
+            batch_size=batch_size,
+            target_seed=self.target_seed,
+            init_seed=self.init_seed,
+            lr=self.lr,
+        )
+
+
+def summarize_results(raw: pd.DataFrame, profile: Profile) -> pd.DataFrame:
+    """Report test RMSE quantiles over target and initialization seeds."""
+    validate_raw(raw, profile)
+    checkpoints = select_checkpoints(raw, profile.train_sizes)
+    return summarize_quantiles(
+        select_evaluations(checkpoints),
+        group_columns=(*CURVE_COLUMNS, "selected_lr"),
+        metrics=("test_rmse",),
+    )
+
+
+def validate_raw(raw: pd.DataFrame, profile: Profile) -> None:
+    """Validate that raw results are a complete run of a synthetic profile."""
+    if raw.columns.tolist() != RAW_COLUMNS:
+        raise ValueError("synthetic result columns do not match the raw schema")
+
+    expected = pd.DataFrame(run.metadata(profile.batch_size) for run in RunGrid(profile))
+    actual = raw.loc[:, RUN_ID_COLUMNS].drop_duplicates()
+    if (
+        not pd.MultiIndex.from_frame(actual)
+        .sort_values()
+        .equals(pd.MultiIndex.from_frame(expected).sort_values())
+    ):
+        raise ValueError("synthetic run grid does not match the profile")
+
+    if raw.duplicated([*RUN_ID_COLUMNS, "train_size"]).any():
+        raise ValueError("synthetic results contain duplicate checkpoints")
+    expected_rows = len(expected) * len(profile.train_sizes)
+    if tuple(sorted(raw.train_size.unique())) != profile.train_sizes or len(raw) != expected_rows:
+        raise ValueError("synthetic checkpoint grids do not match the profile")
+    if not (raw["train_size"] == raw["step"] * raw["batch_size"]).all():
+        raise ValueError("synthetic train sizes do not match their steps")
+    if not np.isfinite(raw[METRIC_COLUMNS]).all().all():
+        raise ValueError("synthetic metrics must be finite")
+
+
+def select_checkpoints(raw: pd.DataFrame, budgets: Sequence[int]) -> pd.DataFrame:
+    """Choose the earliest validation minimum within each budget for each run.
+
+    In the returned rows train_size is the allowed budget. The step column
+    still identifies the actual checkpoint, which can be earlier.
+    """
+    ranked = raw.sort_values([*RUN_ID_COLUMNS, "val_rmse", "step"])
+    selected = [
+        ranked.loc[ranked.train_size <= budget]
+        .drop_duplicates(RUN_ID_COLUMNS)
+        .assign(train_size=budget)
+        for budget in budgets
+    ]
+    return pd.concat(selected, ignore_index=True)
+
+
+def select_evaluations(checkpoints: pd.DataFrame) -> pd.DataFrame:
+    """Keep all seed pairs at the rate with the lowest median validation RMSE."""
+    learning_rates = select_learning_rates(
+        checkpoints,
+        curve_columns=CURVE_COLUMNS,
+        validation_metric="val_rmse",
+    )
+    return select_rows_at_learning_rates(
+        checkpoints,
+        learning_rates,
+        curve_columns=CURVE_COLUMNS,
+    )
 
 
 def standard_profiles(
@@ -117,169 +305,8 @@ def standard_profiles(
     }
 
 
-@dataclass(frozen=True)
-class Run:
-    dim: int
-    complexity: int
-    target_seed: int
-    fit: FitSpec
-    noise_std: float
-    lr: float
-    init_seed: int
-
-    def metadata(self, batch_size: int) -> dict:
-        return dict(
-            model=self.fit.model,
-            target_kind=self.fit.target_kind,
-            complexity=self.complexity,
-            noise_std=self.noise_std,
-            n_monotone=self.fit.n_monotone,
-            dim=self.dim,
-            batch_size=batch_size,
-            target_seed=self.target_seed,
-            init_seed=self.init_seed,
-            lr=self.lr,
-        )
-
-
-@dataclass(frozen=True)
-class RunGrid:
-    profile: Profile
-
-    @property
-    def axes(self):
-        p = self.profile
-        return p.dims, p.complexities, p.target_seeds, p.fits, p.noise_stds, p.lrs, p.init_seeds
-
-    def __len__(self) -> int:
-        return prod(map(len, self.axes))
-
-    def __iter__(self) -> Iterator[Run]:
-        return (Run(*point) for point in product(*self.axes))
-
-
-def fit(
-    task: SyntheticTask, model: nn.Module, *, lr: float, checkpoints: Sequence[int]
-) -> pd.DataFrame:
-    events = fts.pipe(
-        train_events(task, model, lr=lr, checkpoints=checkpoints, loss=REGRESSION_OBJECTIVE.loss),
-        fts.augment(fts.evaluate((task.x_val, task.y_val), metrics={"val_rmse": rmse})),
-        fts.augment(fts.evaluate((task.x_test, task.y_test), metrics={"test_rmse": rmse})),
-    )
-    return fts.collect_pd(events)
-
-
-def run_one(
-    run: Run, *, profile: Profile, input_dim: int, val_size: int, test_size: int
-) -> pd.DataFrame:
-    spec = TargetSpec(run.fit.target_kind, run.complexity, run.target_seed)
-    task = make_synthetic_task(
-        make_target(spec, input_dim=input_dim),
-        input_dim=input_dim,
-        lower=spec.lower,
-        upper=spec.upper,
-        batch_size=profile.batch_size,
-        val_size=val_size,
-        test_size=test_size,
-        validation_seed=spec.seed,
-        train_seed=run.init_seed,
-        noise_std=run.noise_std,
-    )
-    model = make_seeded_model(
-        SpectralNeuron,
-        input_dim,
-        run.dim,
-        n_monotone=run.fit.n_monotone,
-        init_radius=max(abs(spec.lower), abs(spec.upper)),
-        seed=run.init_seed,
-    )
-    history = fit(task, model, lr=run.lr, checkpoints=profile.train_sizes)
-    return history.assign(**run.metadata(profile.batch_size)).loc[:, RAW_COLUMNS]
-
-
-def run_profile(
-    profile: Profile,
-    *,
-    input_dim: int,
-    val_size: int = 4096,
-    test_size: int = 4096,
-    workers: int = 1,
-    progress: bool = False,
-    progress_file: TextIO | None = None,
-) -> pd.DataFrame:
-    run = partial(
-        run_one, profile=profile, input_dim=input_dim, val_size=val_size, test_size=test_size
-    )
-    runs = run_many(
-        run,
-        RunGrid(profile),
-        workers=workers,
-        progress=progress,
-        unit="experiment",
-        progress_file=progress_file,
-    )
-    return pd.concat(runs, ignore_index=True)
-
-
-def select_checkpoints(raw: pd.DataFrame, budgets: Sequence[int]) -> pd.DataFrame:
-    """Choose each run's earliest validation minimum within each budget."""
-    ranked = raw.sort_values([*RUN_ID_COLUMNS, "val_rmse", "step"])
-    selected = [
-        ranked.loc[ranked.train_size <= budget]
-        .drop_duplicates(RUN_ID_COLUMNS)
-        .assign(train_size=budget)
-        for budget in budgets
-    ]
-    return pd.concat(selected, ignore_index=True)
-
-
-def select_evaluations(checkpoints: pd.DataFrame) -> pd.DataFrame:
-    learning_rates = select_learning_rates(
-        checkpoints,
-        curve_columns=CURVE_COLUMNS,
-        validation_metric="val_rmse",
-    )
-    return select_rows_at_learning_rates(
-        checkpoints,
-        learning_rates,
-        curve_columns=CURVE_COLUMNS,
-    )
-
-
-def summarize_results(raw: pd.DataFrame, profile: Profile) -> pd.DataFrame:
-    validate_raw(raw, profile)
-    checkpoints = select_checkpoints(raw, profile.train_sizes)
-    return summarize_quantiles(
-        select_evaluations(checkpoints),
-        group_columns=(*CURVE_COLUMNS, "selected_lr"),
-        metrics=("test_rmse",),
-    )
-
-
-def validate_raw(raw: pd.DataFrame, profile: Profile) -> None:
-    """Validate that raw results are a complete run of a synthetic profile."""
-    if raw.columns.tolist() != RAW_COLUMNS:
-        raise ValueError("synthetic result columns do not match the raw schema")
-
-    expected = pd.DataFrame(run.metadata(profile.batch_size) for run in RunGrid(profile))
-    actual = raw.loc[:, RUN_ID_COLUMNS].drop_duplicates()
-    if (
-        not pd.MultiIndex.from_frame(actual)
-        .sort_values()
-        .equals(pd.MultiIndex.from_frame(expected).sort_values())
-    ):
-        raise ValueError("synthetic run grid does not match the profile")
-
-    if raw.duplicated([*RUN_ID_COLUMNS, "train_size"]).any():
-        raise ValueError("synthetic results contain duplicate checkpoints")
-    if tuple(sorted(raw.train_size.unique())) != profile.train_sizes or len(raw) != len(
-        expected
-    ) * len(profile.train_sizes):
-        raise ValueError("synthetic checkpoint grids do not match the profile")
-    if not (raw["train_size"] == raw["step"] * raw["batch_size"]).all():
-        raise ValueError("synthetic train sizes do not match their steps")
-    if not np.isfinite(raw[METRIC_COLUMNS]).all().all():
-        raise ValueError("synthetic metrics must be finite")
+def _train_sizes(*steps: int) -> tuple[int, ...]:
+    return tuple(_DEFAULT_BATCH_SIZE * step for step in steps)
 
 
 def run_cli(

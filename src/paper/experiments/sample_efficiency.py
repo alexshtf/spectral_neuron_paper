@@ -1,4 +1,13 @@
-"""Compare models on nested subsets of stations or days."""
+"""Measure the value of additional training days or stations.
+
+For each data seed, smaller subsets are prefixes of the same shuffled pool.
+The number of observations per day or station varies, so each row records
+both the subset size and the number of training rows it produced.
+
+Each size gets a fresh fit with its own early stopping time. Validation
+scores first choose a learning rate per size, model and dimension. We then
+retrain on the evaluation seeds and test only the restored best models.
+"""
 
 import argparse
 from collections.abc import Callable
@@ -29,87 +38,85 @@ from paper.training import Objective, fit_until_plateau
 
 
 class Arm(StrEnum):
+    """Models compared at the same spectral dimension and similar parameter counts."""
+
     SYMMETRIC = "symmetric"
     GRAM = "triangular-gram"
     SMM = "smm"
 
-    @property
-    def n_monotone(self) -> int:
-        return 0 if self is Arm.SYMMETRIC else 2
-
     def make_model(self, num_features: int, dim: int) -> nn.Module:
+        """Match one SMM affine piece to each free entry of a symmetric matrix.
+
+        The smooth min-max model also learns a scalar inverse temperature.
+        """
         if self is Arm.SMM:
             if dim % 2 == 0:
                 raise ValueError("Matching SMM to a spectral neuron requires odd dim")
             return SmoothMinMax(num_features, groups=dim, width=(dim + 1) // 2, n_monotone=2)
         return SpectralNeuron(num_features, dim, n_monotone=self.n_monotone)
 
-
-@dataclass(frozen=True)
-class Experiment:
-    size_column: str
-    num_features: int
-    objective: Objective
-    min_delta: float
-
-    def select_learning_rates(self, tuning):
-        return select_learning_rates(
-            tuning,
-            curve_columns=self.curve_columns,
-            validation_metric=self.objective.validation_metric,
-        )
-
     @property
-    def curve_columns(self) -> list[str]:
-        return [self.size_column, "dim", "model"]
+    def n_monotone(self) -> int:
+        return 0 if self is Arm.SYMMETRIC else 2
 
 
 @dataclass(frozen=True)
 class Profile(TuningGrid):
+    """The tuning grid and how long a fit may train before validation stops it."""
+
     batch_size: int = 512
     min_steps_per_check: int = 128
     patience: int = 6
     max_checks: int = 60
 
 
-def profiles(full_sizes: tuple[int, ...]) -> dict[str, Profile]:
-    return {
-        "sanity": Profile(
-            train_sizes=(4, 8),
-            dims=(3,),
-            lrs=(0.01,),
-            tuning_seeds=SeedGrid(),
-            evaluation_seeds=SeedGrid(range(1, 2), range(1, 2)),
-            min_steps_per_check=1,
-            patience=2,
-            max_checks=3,
-        ),
-        "small": Profile(
-            train_sizes=(4, 32, 256),
-            dims=(3, 7),
-            lrs=(0.003, 0.03),
-            tuning_seeds=SeedGrid(range(2), range(1)),
-            evaluation_seeds=SeedGrid(range(2, 4), range(1, 3)),
-            max_checks=30,
-        ),
-        "full": Profile(
-            train_sizes=full_sizes,
-            dims=(3, 7, 11),
-            lrs=(0.003, 0.01, 0.03),
-            tuning_seeds=SeedGrid(range(4), range(2)),
-            evaluation_seeds=SeedGrid(range(4, 12), range(2, 8)),
-        ),
-    }
+def run_grid(
+    experiment: Experiment,
+    profile: Profile,
+    prepare_task: Callable,
+    *,
+    workers: int,
+    progress: bool,
+    arms: tuple[Arm, ...] = tuple(Arm),
+) -> pd.DataFrame:
+    """Compare all rates on the same subsets, then test the chosen rates on fresh fits."""
+    fit = partial(run_one, experiment=experiment, profile=profile, prepare_task=prepare_task)
+    run_phase = partial(_run_phase, fit, workers=workers, progress=progress)
+
+    candidates = [
+        Run(size, dim, arm, lr, seed, init)
+        for size, dim, arm, lr, (seed, init) in product(
+            profile.train_sizes,
+            profile.dims,
+            arms,
+            profile.lrs,
+            profile.tuning_seeds,
+        )
+    ]
+    tuning = run_phase(candidates, evaluation=False)
+    rates = experiment.select_learning_rates(tuning)
+    choices = rates[[*experiment.curve_columns, "selected_lr"]]
+    selected = [
+        Run(size, dim, Arm(model), lr, seed, init)
+        for size, dim, model, lr in choices.itertuples(index=False)
+        for seed, init in profile.evaluation_seeds
+    ]
+    evaluation = run_phase(selected, evaluation=True)
+    return pd.concat([tuning, evaluation], ignore_index=True)
 
 
-@dataclass(frozen=True)
-class Run:
-    size: int
-    dim: int
-    arm: Arm
-    lr: float
-    data_seed: int
-    init_seed: int
+def _run_phase(
+    fit: Callable, runs: list[Run], *, evaluation: bool, workers: int, progress: bool
+) -> pd.DataFrame:
+    rows = run_many(
+        partial(fit, evaluation=evaluation),
+        runs,
+        workers=workers,
+        progress=progress,
+        unit="fit",
+        desc="Evaluation (retrain + test)" if evaluation else "Tuning (validation)",
+    )
+    return pd.DataFrame(rows)
 
 
 def run_one(
@@ -120,6 +127,7 @@ def run_one(
     profile: Profile,
     evaluation: bool,
 ) -> dict:
+    """Fit until validation stalls. Only evaluation tasks supply a test split."""
     task, validation, test = prepare_task(
         run.size,
         seed=run.data_seed,
@@ -160,54 +168,37 @@ def run_one(
     }
 
 
-def run_grid(
-    experiment: Experiment,
-    profile: Profile,
-    prepare_task: Callable,
-    *,
-    workers: int,
-    progress: bool,
-    arms: tuple[Arm, ...] = tuple(Arm),
-) -> pd.DataFrame:
-    def run_phase(runs: list[Run], *, evaluation: bool) -> pd.DataFrame:
-        fit = partial(
-            run_one,
-            experiment=experiment,
-            prepare_task=prepare_task,
-            profile=profile,
-            evaluation=evaluation,
-        )
-        rows = run_many(
-            fit,
-            runs,
-            workers=workers,
-            progress=progress,
-            unit="fit",
-            desc="Evaluation (retrain + test)" if evaluation else "Tuning (validation)",
-        )
-        return pd.DataFrame(rows)
+@dataclass(frozen=True)
+class Run:
+    """One fit on a particular subset, including the seed for model initialization."""
 
-    candidates = [
-        Run(size, dim, arm, lr, seed, init)
-        for size, dim, arm, lr, (seed, init) in product(
-            profile.train_sizes,
-            profile.dims,
-            arms,
-            profile.lrs,
-            profile.tuning_seeds,
+    size: int
+    dim: int
+    arm: Arm
+    lr: float
+    data_seed: int
+    init_seed: int
+
+
+@dataclass(frozen=True)
+class Experiment:
+    """The unit of training size, input shape and scoring rules for one dataset."""
+
+    size_column: str
+    num_features: int
+    objective: Objective
+    min_delta: float
+
+    def select_learning_rates(self, tuning):
+        return select_learning_rates(
+            tuning,
+            curve_columns=self.curve_columns,
+            validation_metric=self.objective.validation_metric,
         )
-    ]
-    tuning = run_phase(candidates, evaluation=False)
-    rates = experiment.select_learning_rates(tuning)
-    selected = [
-        Run(size, dim, Arm(model), lr, seed, init)
-        for size, dim, model, lr in rates[[*experiment.curve_columns, "selected_lr"]].itertuples(
-            index=False
-        )
-        for seed, init in profile.evaluation_seeds
-    ]
-    evaluation = run_phase(selected, evaluation=True)
-    return pd.concat([tuning, evaluation], ignore_index=True)
+
+    @property
+    def curve_columns(self) -> list[str]:
+        return [self.size_column, "dim", "model"]
 
 
 def select_evaluations(
@@ -234,6 +225,37 @@ def select_evaluations(
         size_column=experiment.size_column,
         validation_metric=experiment.objective.validation_metric,
     )
+
+
+def profiles(full_sizes: tuple[int, ...]) -> dict[str, Profile]:
+    """Use common sanity and small grids and the dataset's own full range of sizes."""
+    return {
+        "sanity": Profile(
+            train_sizes=(4, 8),
+            dims=(3,),
+            lrs=(0.01,),
+            tuning_seeds=SeedGrid(),
+            evaluation_seeds=SeedGrid(range(1, 2), range(1, 2)),
+            min_steps_per_check=1,
+            patience=2,
+            max_checks=3,
+        ),
+        "small": Profile(
+            train_sizes=(4, 32, 256),
+            dims=(3, 7),
+            lrs=(0.003, 0.03),
+            tuning_seeds=SeedGrid(range(2), range(1)),
+            evaluation_seeds=SeedGrid(range(2, 4), range(1, 3)),
+            max_checks=30,
+        ),
+        "full": Profile(
+            train_sizes=full_sizes,
+            dims=(3, 7, 11),
+            lrs=(0.003, 0.01, 0.03),
+            tuning_seeds=SeedGrid(range(4), range(2)),
+            evaluation_seeds=SeedGrid(range(4, 12), range(2, 8)),
+        ),
+    }
 
 
 def cli_parser(profiles: dict[str, Profile], default_data: Path) -> argparse.ArgumentParser:

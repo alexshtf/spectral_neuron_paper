@@ -1,3 +1,5 @@
+"""From an individual coefficient matrix to saved sensitivity histograms for a full profile."""
+
 from itertools import product
 from math import sqrt
 from pathlib import Path
@@ -22,83 +24,10 @@ from paper.experiments.scaling import RAW_COLUMNS, Profile
 from paper.models import SpectralNeuron
 
 TINY_LAYOUT = HiggsLayout(rows=16, train_stop=8, val_stop=12)
+TINY_HISTOGRAM = dict(noise_level=0.5, magnitude_bins=4, ratio_bins=5)
 
 
-def _profile() -> Profile:
-    return Profile(
-        train_sizes=(4, 8),
-        dims=(1, 2),
-        lrs=(1e-2, 1e-1),
-        tuning_seeds=SeedGrid(init_seeds=range(2)),
-        evaluation_seeds=SeedGrid(data_seeds=range(1, 3), init_seeds=range(2, 4)),
-        batch_size=4,
-    )
-
-
-def _scaling_results(profile: Profile) -> pd.DataFrame:
-    selected_lrs = {
-        (1, 4): 1e-2,
-        (1, 8): 1e-1,
-        (2, 4): 1e-1,
-        (2, 8): 1e-2,
-    }
-    rows = []
-    for dim, size in product(profile.dims, profile.train_sizes):
-        common = dict(
-            model="spectral", train_pool_size=TINY_LAYOUT.train_stop, dim=dim, train_size=size
-        )
-        best_lr = selected_lrs[dim, size]
-        for lr, (data, init) in product(profile.lrs, profile.tuning_seeds):
-            rows.append(
-                dict(
-                    **common,
-                    phase="tuning",
-                    data_seed=data,
-                    init_seed=init,
-                    lr=lr,
-                    val_logloss=(0.1 if lr == best_lr else 0.3) + init / 100,
-                )
-            )
-        for data, init in profile.evaluation_seeds:
-            rows.append(
-                dict(
-                    **common,
-                    phase="evaluation",
-                    data_seed=data,
-                    init_seed=init,
-                    lr=best_lr,
-                    test_logloss=0.5,
-                    test_brier=0.25,
-                )
-            )
-    return pd.DataFrame(rows)[RAW_COLUMNS]
-
-
-def _write_tiny_higgs(path: Path) -> None:
-    row = np.arange(TINY_LAYOUT.rows, dtype=np.float32)[:, None]
-    field = np.arange(NUM_FEATURES, dtype=np.float32)[None, :]
-    features = row + field / 10
-    labels = (np.arange(TINY_LAYOUT.rows) % 2).astype(np.float32)[:, None]
-    np.savetxt(path, np.concatenate((labels, features), axis=1), delimiter=",")
-
-
-def test_selected_runs_use_final_validation_lrs_and_evaluation_seed_grid():
-    profile = _profile()
-    runs = selected_runs(_scaling_results(profile), profile)
-
-    assert len(runs) == len(profile.dims) * len(profile.evaluation_seeds)
-    assert {run.checkpoints for run in runs} == {(8,)}
-    assert {(run.model_spec.dim, run.lr) for run in runs} == {(1, 1e-1), (2, 1e-2)}
-    assert {(run.data_seed, run.init_seed) for run in runs} == set(profile.evaluation_seeds)
-    assert all(run.model_spec.variant == "spectral" for run in runs)
-
-
-def test_selected_runs_reject_a_rate_inconsistent_with_tuning():
-    profile = _profile()
-    results = _scaling_results(profile)
-    results.loc[results.phase == "evaluation", "lr"] = 0.1
-    with pytest.raises(ValueError, match="selected learning rate"):
-        selected_runs(results, profile)
+# Reconstruct the coefficient used in the bound
 
 
 def test_feature_matrices_use_the_model_embedding():
@@ -109,9 +38,7 @@ def test_feature_matrices_use_the_model_embedding():
 
     _, matrices = model.coefficient_matrices()
 
-    torch.testing.assert_close(
-        matrices[0], torch.tensor([[1.0, 2.0], [2.0, 3.0]])
-    )
+    torch.testing.assert_close(matrices[0], torch.tensor([[1.0, 2.0], [2.0, 3.0]]))
     torch.testing.assert_close(matrices[1:], torch.zeros_like(matrices[1:]))
 
 
@@ -129,6 +56,9 @@ def test_feature_matrices_promote_before_embedding():
     torch.testing.assert_close(matrices, expected, rtol=0, atol=0)
     assert not torch.equal(matrices, embedded_then_promoted)
     assert matrices.dtype == torch.float64
+
+
+# Histogram counts and the scalar case where the bound is tight
 
 
 def test_joint_histogram_uses_disjoint_magnitude_bins_and_preserves_diagnostics():
@@ -182,6 +112,9 @@ def test_dim_one_reference_has_one_unit_ratio_per_row_and_restores_model():
     assert model.feature_tril.dtype == torch.float32
 
 
+# Perturbations of a matrix pencil
+
+
 def test_uniform_perturbations_use_both_signs():
     model = SpectralNeuron(NUM_FEATURES, n_monotone=0, dim=2, eig_idx=1)
     with torch.no_grad():
@@ -201,12 +134,35 @@ def test_uniform_perturbations_use_both_signs():
         perturbation_seed=seed,
     )
 
-    perturbations = np.random.default_rng(seed).uniform(
-        -1, 1, size=features.shape
-    )[:, 0]
+    perturbations = np.random.default_rng(seed).uniform(-1, 1, size=features.shape)[:, 0]
     feature = results.loc[results["feature_index"] == 0].iloc[0]
     assert feature.ratio_counts[0] == np.count_nonzero(perturbations < 0)
     assert feature.ratio_counts[1] == np.count_nonzero(perturbations > 0)
+
+
+def test_matrix_perturbations_match_model_and_satisfy_weyl_bound():
+    with torch.random.fork_rng():
+        torch.manual_seed(13)
+        model = SpectralNeuron(NUM_FEATURES, n_monotone=0, dim=4, eig_idx=2).double()
+        with torch.no_grad():
+            model.feature_tril.normal_()
+            model.base_tril.normal_()
+        features = torch.randn(9, NUM_FEATURES, dtype=torch.float64)
+        perturbation = torch.empty(9, dtype=torch.float64).uniform_(-0.5, 0.5)
+
+    feature_index = 7
+    base, matrices = model.coefficient_matrices()
+    base_matrices = base + torch.einsum("...i,ijk->...jk", features, matrices)
+    perturbed_matrices = base_matrices + perturbation[:, None, None] * matrices[feature_index]
+    direct = torch.linalg.eigvalsh(perturbed_matrices)[..., model.eig_idx]
+    perturbed_features = features.clone()
+    perturbed_features[:, feature_index] += perturbation
+    through_model = model(perturbed_features)
+
+    torch.testing.assert_close(through_model, direct, rtol=1e-12, atol=1e-12)
+    actual = (through_model - model(features)).abs()
+    bound = perturbation.abs() * torch.linalg.matrix_norm(matrices[feature_index], ord=2)
+    assert torch.all(actual <= bound + 1e-12)
 
 
 def test_histograms_do_not_depend_on_test_batch_partition():
@@ -237,37 +193,99 @@ def test_histograms_do_not_depend_on_test_batch_partition():
     pd.testing.assert_frame_equal(whole, split)
 
 
-def test_matrix_perturbations_match_model_and_satisfy_weyl_bound():
-    with torch.random.fork_rng():
-        torch.manual_seed(13)
-        model = SpectralNeuron(NUM_FEATURES, n_monotone=0, dim=4, eig_idx=2).double()
-        with torch.no_grad():
-            model.feature_tril.normal_()
-            model.base_tril.normal_()
-        features = torch.randn(9, NUM_FEATURES, dtype=torch.float64)
-        perturbation = torch.empty(9, dtype=torch.float64).uniform_(-0.5, 0.5)
+# Run selection from scaling results
 
-    feature_index = 7
-    base, matrices = model.coefficient_matrices()
-    base_matrices = base + torch.einsum("...i,ijk->...jk", features, matrices)
-    perturbed_matrices = (
-        base_matrices + perturbation[:, None, None] * matrices[feature_index]
-    )
-    direct = torch.linalg.eigvalsh(perturbed_matrices)[..., model.eig_idx]
-    perturbed_features = features.clone()
-    perturbed_features[:, feature_index] += perturbation
-    through_model = model(perturbed_features)
 
-    torch.testing.assert_close(through_model, direct, rtol=1e-12, atol=1e-12)
-    actual = (through_model - model(features)).abs()
-    bound = perturbation.abs() * torch.linalg.matrix_norm(
-        matrices[feature_index], ord=2
+def test_cli_and_default_path_include_the_noise_level():
+    args = build_arg_parser().parse_args(["--data", "HIGGS.csv", "--noise-level", "0.25"])
+
+    assert args.noise_level == 0.25
+    assert default_result_path("full", 0.25).name == ("higgs_robustness_full_noise_0p25.parquet")
+
+
+def test_selected_runs_use_final_validation_lrs_and_evaluation_seed_grid():
+    profile = _profile()
+    runs = selected_runs(_scaling_results(profile), profile)
+
+    assert len(runs) == len(profile.dims) * len(profile.evaluation_seeds)
+    assert {run.checkpoints for run in runs} == {(8,)}
+    assert {(run.model_spec.dim, run.lr) for run in runs} == {(1, 1e-1), (2, 1e-2)}
+    assert {(run.data_seed, run.init_seed) for run in runs} == set(profile.evaluation_seeds)
+    assert all(run.model_spec.variant == "spectral" for run in runs)
+
+
+def test_selected_runs_reject_a_rate_inconsistent_with_tuning():
+    profile = _profile()
+    results = _scaling_results(profile)
+    results.loc[results.phase == "evaluation", "lr"] = 0.1
+    with pytest.raises(ValueError, match="selected learning rate"):
+        selected_runs(results, profile)
+
+
+# Full replay and checks on the saved histogram table
+
+
+def test_tiny_profile_runs_end_to_end_and_validates(tiny_run):
+    profile, results = tiny_run
+
+    validate_results(results, profile, **TINY_HISTOGRAM)
+    models = len(profile.dims) * len(profile.evaluation_seeds)
+    assert len(results) == models * NUM_FEATURES * TINY_HISTOGRAM["magnitude_bins"]
+    totals = results.groupby(["dim", "data_seed", "init_seed", "feature_index"])[
+        "total_count"
+    ].sum()
+    assert set(totals) == {TINY_LAYOUT.rows - TINY_LAYOUT.val_stop}
+    assert set(results["feature_name"]) == set(FEATURE_NAMES)
+
+
+def test_result_validation_accepts_the_requested_perturbation_seed(tiny_run):
+    profile, results = tiny_run
+    results = results.assign(perturbation_seed=17)
+
+    validate_results(
+        results,
+        profile,
+        **TINY_HISTOGRAM,
+        perturbation_seed=17,
     )
-    assert torch.all(actual <= bound + 1e-12)
+
+
+def test_result_validation_rejects_missing_bins_and_bad_accounting(tiny_run):
+    profile, results = tiny_run
+    with pytest.raises(ValueError, match="histogram|bins"):
+        validate_results(results.iloc[1:], profile, **TINY_HISTOGRAM)
+
+    invalid = results.copy()
+    invalid.loc[0, "total_count"] += 1
+    with pytest.raises(ValueError, match="accounting"):
+        validate_results(invalid, profile, **TINY_HISTOGRAM)
+
+
+def test_result_validation_rejects_unequal_test_totals(tiny_run):
+    profile, results = tiny_run
+    doubled = results.copy()
+    run = doubled.dim == profile.dims[0]
+    for column in ("ratio_counts", "zero_bound_count", "above_bound_count", "total_count"):
+        doubled.loc[run, column] *= 2
+    with pytest.raises(ValueError, match="test-set counts"):
+        validate_results(doubled, profile, **TINY_HISTOGRAM)
+
+
+def test_histograms_round_trip_through_parquet(tiny_run, tmp_path):
+    profile, results = tiny_run
+    path = tmp_path / "histograms.parquet"
+    write_results(results, path)
+    restored = pd.read_parquet(path)
+    validate_results(restored, profile, **TINY_HISTOGRAM)
+    pd.testing.assert_frame_equal(restored, results, check_exact=True)
+
+
+# Small HIGGS experiment with known winning rates
 
 
 @pytest.fixture(scope="module")
 def tiny_run(tmp_path_factory):
+    """Retrain from the supplied scaling table and share the resulting histograms."""
     directory = tmp_path_factory.mktemp("higgs-robustness")
     raw_path = directory / "HIGGS.csv"
     _write_tiny_higgs(raw_path)
@@ -279,91 +297,65 @@ def tiny_run(tmp_path_factory):
         cache_dir=directory / "cache",
         layout=TINY_LAYOUT,
         chunk_size=3,
-        noise_level=0.5,
-        magnitude_bins=4,
-        ratio_bins=5,
+        **TINY_HISTOGRAM,
     )
     return profile, results
 
 
-def test_tiny_profile_runs_end_to_end_and_validates(tiny_run):
-    profile, results = tiny_run
-
-    validate_results(
-        results,
-        profile,
-        noise_level=0.5,
-        magnitude_bins=4,
-        ratio_bins=5,
+def _profile() -> Profile:
+    return Profile(
+        train_sizes=(4, 8),
+        dims=(1, 2),
+        lrs=(1e-2, 1e-1),
+        tuning_seeds=SeedGrid(init_seeds=range(2)),
+        evaluation_seeds=SeedGrid(data_seeds=range(1, 3), init_seeds=range(2, 4)),
+        batch_size=4,
     )
-    assert len(results) == (len(profile.dims) * len(profile.evaluation_seeds) * 28 * 4)
-    totals = results.groupby(
-        ["dim", "data_seed", "init_seed", "feature_index"]
-    )["total_count"].sum()
-    assert set(totals) == {TINY_LAYOUT.rows - TINY_LAYOUT.val_stop}
-    assert set(results["feature_name"]) == set(FEATURE_NAMES)
 
 
-def test_result_validation_rejects_missing_bins_and_bad_accounting(tiny_run):
-    profile, results = tiny_run
-    with pytest.raises(ValueError, match="histogram|bins"):
-        validate_results(
-            results.iloc[1:],
-            profile,
-            noise_level=0.5,
-            magnitude_bins=4,
-            ratio_bins=5,
+def _scaling_results(profile: Profile) -> pd.DataFrame:
+    """Give each dimension a different winner and swap the winners at the final budget."""
+    selected_lrs = {
+        (1, 4): 1e-2,
+        (1, 8): 1e-1,
+        (2, 4): 1e-1,
+        (2, 8): 1e-2,
+    }
+    rows = []
+    for dim, size in product(profile.dims, profile.train_sizes):
+        common = dict(
+            model="spectral", train_pool_size=TINY_LAYOUT.train_stop, dim=dim, train_size=size
         )
-
-    invalid = results.copy()
-    invalid.loc[0, "total_count"] += 1
-    with pytest.raises(ValueError, match="accounting"):
-        validate_results(
-            invalid,
-            profile,
-            noise_level=0.5,
-            magnitude_bins=4,
-            ratio_bins=5,
-        )
-
-
-def test_result_validation_rejects_unequal_test_totals(tiny_run):
-    profile, results = tiny_run
-    doubled = results.copy()
-    run = doubled.dim == profile.dims[0]
-    for column in ("ratio_counts", "zero_bound_count", "above_bound_count", "total_count"):
-        doubled.loc[run, column] *= 2
-    with pytest.raises(ValueError, match="test-set counts"):
-        validate_results(doubled, profile, magnitude_bins=4, ratio_bins=5)
-
-
-def test_histograms_round_trip_through_parquet(tiny_run, tmp_path):
-    profile, results = tiny_run
-    path = tmp_path / "histograms.parquet"
-    write_results(results, path)
-    restored = pd.read_parquet(path)
-    validate_results(restored, profile, magnitude_bins=4, ratio_bins=5)
-    pd.testing.assert_frame_equal(restored, results, check_exact=True)
+        best_lr = selected_lrs[dim, size]
+        for lr, (data, init) in product(profile.lrs, profile.tuning_seeds):
+            rows.append(
+                dict(
+                    **common,
+                    phase="tuning",
+                    data_seed=data,
+                    init_seed=init,
+                    lr=lr,
+                    val_logloss=(0.1 if lr == best_lr else 0.3) + init / 100,
+                )
+            )
+        for data, init in profile.evaluation_seeds:
+            rows.append(
+                dict(
+                    **common,
+                    phase="evaluation",
+                    data_seed=data,
+                    init_seed=init,
+                    lr=best_lr,
+                    test_logloss=0.5,
+                    test_brier=0.25,
+                )
+            )
+    return pd.DataFrame(rows)[RAW_COLUMNS]
 
 
-def test_result_validation_accepts_the_requested_perturbation_seed(tiny_run):
-    profile, results = tiny_run
-    results = results.assign(perturbation_seed=17)
-
-    validate_results(
-        results,
-        profile,
-        noise_level=0.5,
-        magnitude_bins=4,
-        ratio_bins=5,
-        perturbation_seed=17,
-    )
-
-
-def test_cli_and_default_path_include_the_noise_level():
-    args = build_arg_parser().parse_args(
-        ["--data", "HIGGS.csv", "--noise-level", "0.25"]
-    )
-
-    assert args.noise_level == 0.25
-    assert default_result_path("full", 0.25).name == ("higgs_robustness_full_noise_0p25.parquet")
+def _write_tiny_higgs(path: Path) -> None:
+    row = np.arange(TINY_LAYOUT.rows, dtype=np.float32)[:, None]
+    field = np.arange(NUM_FEATURES, dtype=np.float32)[None, :]
+    features = row + field / 10
+    labels = (np.arange(TINY_LAYOUT.rows) % 2).astype(np.float32)[:, None]
+    np.savetxt(path, np.concatenate((labels, features), axis=1), delimiter=",")

@@ -1,3 +1,5 @@
+"""Compare fresh rainfall fits with the same experiment reusing the two spectral models."""
+
 from dataclasses import replace
 
 import numpy as np
@@ -11,6 +13,7 @@ def test_rainfall_tuning_and_paired_evaluation(rainfall_data):
     path, _ = rainfall_data
     profile = replace(rainfall.PROFILES["sanity"], lrs=(0.003, 0.03))
     raw = rainfall.run_profile(profile, data=path)
+
     tuning = raw[raw.phase == "tuning"]
     evaluation = sample_efficiency.select_evaluations(raw, rainfall.EXPERIMENT, profile)
     assert tuning.test_logloss.isna().all()
@@ -18,13 +21,14 @@ def test_rainfall_tuning_and_paired_evaluation(rainfall_data):
     assert np.isfinite(evaluation[["test_logloss", "test_brier"]]).all().all()
     for row in evaluation.itertuples():
         candidates = tuning[
-            (tuning.train_stations == row.train_stations)
-            & (tuning.model == row.model)
+            (tuning.train_stations == row.train_stations) & (tuning.model == row.model)
         ]
         assert row.lr == candidates.loc[candidates.val_logloss.idxmin(), "lr"]
+
     pairs = evaluation.groupby(["train_stations", "data_seed", "init_seed"])
     assert pairs.model.nunique().tolist() == [3, 3]
     assert pairs.train_rows.nunique().eq(1).all()
+
     monotone = evaluation[evaluation.n_monotone == 2]
     assert set(monotone.model) == {"triangular-gram", "smm"}
     rates = monotone[["duration_violation_rate", "threshold_violation_rate"]]
@@ -54,6 +58,7 @@ def test_rainfall_reuse_trains_only_smm(rainfall_data, tmp_path, monkeypatch):
         combined.sort_values(keys, ignore_index=True),
         check_exact=True,
     )
+
     saved.iloc[:-1].to_csv(source, index=False)
     with pytest.raises(ValueError, match="evaluation fits"):
         rainfall.run_profile(profile, data=path, reuse_spectral=source)

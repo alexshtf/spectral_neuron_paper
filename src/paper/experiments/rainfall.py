@@ -23,22 +23,19 @@ EXPERIMENT = Experiment("train_stations", NUM_FEATURES, BINARY_OBJECTIVE, 1e-4)
 PROFILES = profiles((4, 8, 16, 32, 64, 128, 256, 512))
 
 
-def load_spectral_results(
-    path: Path, profile: Profile, split: StationSplit, station_rows: pd.Series
-) -> pd.DataFrame:
-    """Check the saved two-arm run before spending time fitting SMM."""
-    saved = pd.read_csv(path, float_precision="round_trip").rename(
-        columns={"spectral_model": "model"}
+def main(argv: list[str] | None = None) -> None:
+    parser = cli_parser(PROFILES, DEFAULT_DATA)
+    parser.add_argument("--reuse-spectral", type=Path, help="Saved two-arm rainfall run")
+    args = parser.parse_args(argv)
+    results = run_profile(
+        PROFILES[args.profile],
+        data=args.data.expanduser(),
+        reuse_spectral=args.reuse_spectral,
+        workers=args.workers,
+        progress=not args.quiet,
     )
-    if not saved.split_seed.eq(SPLIT_SEED).all():
-        raise ValueError("Rainfall station split seed differs from the saved run")
-    select_evaluations(saved, EXPERIMENT, profile, arms=(Arm.SYMMETRIC, Arm.GRAM))
-    subsets = saved[["train_stations", "data_seed", "train_rows"]].drop_duplicates()
-    for size, seed, count in subsets.itertuples(index=False):
-        ids = split.training_ids(size, seed)
-        if station_rows.loc[ids].sum() != count:
-            raise ValueError("Rainfall training rows differ from the saved run")
-    return saved
+    out = args.out or result_path("rainfall", args.profile, directory=args.out_dir)
+    write_results(results, out)
 
 
 def run_profile(
@@ -49,6 +46,11 @@ def run_profile(
     workers: int = 1,
     progress: bool = False,
 ) -> pd.DataFrame:
+    """Use one station split for every size and model.
+
+    A previous spectral run can supply the two spectral arms. Check its
+    subsets before running only the smooth min-max comparison.
+    """
     stations = pd.read_parquet(data, columns=["station_id"]).station_id
     split = StationSplit.from_ids(stations.unique().tolist(), SPLIT_SEED)
     if max(profile.train_sizes) > len(split.pool):
@@ -74,16 +76,23 @@ def run_profile(
     return results
 
 
-if __name__ == "__main__":
-    parser = cli_parser(PROFILES, DEFAULT_DATA)
-    parser.add_argument("--reuse-spectral", type=Path, help="Saved two-arm rainfall run")
-    args = parser.parse_args()
-    results = run_profile(
-        PROFILES[args.profile],
-        data=args.data.expanduser(),
-        reuse_spectral=args.reuse_spectral,
-        workers=args.workers,
-        progress=not args.quiet,
+def load_spectral_results(
+    path: Path, profile: Profile, split: StationSplit, station_rows: pd.Series
+) -> pd.DataFrame:
+    """Check the saved two-arm run before spending time fitting SMM."""
+    saved = pd.read_csv(path, float_precision="round_trip").rename(
+        columns={"spectral_model": "model"}
     )
-    out = args.out or result_path("rainfall", args.profile, directory=args.out_dir)
-    write_results(results, out)
+    if not saved.split_seed.eq(SPLIT_SEED).all():
+        raise ValueError("Rainfall station split seed differs from the saved run")
+    select_evaluations(saved, EXPERIMENT, profile, arms=(Arm.SYMMETRIC, Arm.GRAM))
+    subsets = saved[["train_stations", "data_seed", "train_rows"]].drop_duplicates()
+    for size, seed, count in subsets.itertuples(index=False):
+        ids = split.training_ids(size, seed)
+        if station_rows.loc[ids].sum() != count:
+            raise ValueError("Rainfall training rows differ from the saved run")
+    return saved
+
+
+if __name__ == "__main__":
+    main()

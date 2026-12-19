@@ -1,3 +1,14 @@
+"""Measure HIGGS and Criteo performance as training and model capacity grow.
+
+Here train_size counts examples processed, including repeated passes over
+the training pool. A single training trajectory can therefore supply many
+points on a curve. The dataset modules supply the task and model for a run.
+
+run_grid first scores all rates on validation data at every budget. It then
+retrains on the evaluation seed grid, measuring test scores only at budgets
+that selected that trajectory's rate. Both phases share one raw table.
+"""
+
 import argparse
 import sys
 from collections.abc import Callable, Sequence
@@ -52,12 +63,15 @@ RAW_COLUMNS = [
 
 @dataclass(frozen=True)
 class Profile(TuningGrid):
+    """Checkpoint budgets, capacities, rates and seeds shared by all model families."""
+
     batch_size: int = 4096
 
     def __post_init__(self):
         validate_checkpoints(self.train_sizes, batch_size=self.batch_size)
 
     def prepare_orders(self, corpus: Corpus, *, evaluation_only: bool = False):
+        """Cache enough shuffled epochs for every worker to reach the last checkpoint."""
         seeds = set(self.evaluation_seeds.data_seeds)
         if not evaluation_only:
             seeds.update(self.tuning_seeds.data_seeds)
@@ -67,46 +81,72 @@ class Profile(TuningGrid):
         return orders
 
 
-@dataclass(frozen=True)
-class ModelSpec:
-    variant: str
-    dim: int = 0
+def run_grid(
+    profile: Profile,
+    specs: Sequence[ModelSpec],
+    prepare_run: Callable,
+    *,
+    train_pool_size: int,
+    workers: int,
+    progress: bool,
+    progress_file: TextIO | None,
+) -> pd.DataFrame:
+    """Tune each curve point, then retrain the selected trajectories for testing."""
+    run_phase = partial(
+        _run_phase,
+        prepare_run=prepare_run,
+        workers=workers,
+        progress=progress,
+        progress_file=progress_file,
+    )
+    seeds = profile.tuning_seeds
+    candidates = [
+        Run(data, spec, lr, init, profile.train_sizes)
+        for data, spec, lr, init in product(seeds.data_seeds, specs, profile.lrs, seeds.init_seeds)
+    ]
+    tuning = run_phase("tuning", candidates)
+    selected = select_evaluation_runs(tuning, profile.evaluation_seeds, specs)
+    evaluation = run_phase("evaluation", selected)
+    results = pd.concat([tuning, evaluation], ignore_index=True)
+    return results.assign(train_pool_size=train_pool_size).loc[:, RAW_COLUMNS]
 
-    baselines: ClassVar[tuple[str, ...]] = ("linear",)
-    scaled: ClassVar[tuple[str, ...]] = ("spectral",)
 
-    @classmethod
-    def variants(cls) -> tuple[str, ...]:
-        return cls.baselines + cls.scaled
-
-    @classmethod
-    def grid(cls, profile: Profile, variant: str | None = None) -> list[Self]:
-        """Include each baseline once and compare the other models at each capacity."""
-        specs = [cls(name) for name in cls.baselines]
-        specs.extend(cls(name, dim) for dim, name in product(profile.dims, cls.scaled))
-        if variant is None:
-            return specs
-        if variant not in cls.variants():
-            raise ValueError(f"unknown variant {variant!r}")
-        return [spec for spec in specs if spec.variant == variant]
-
-    def __post_init__(self):
-        if self.variant not in self.variants():
-            raise ValueError(f"unknown variant {self.variant!r}")
-        if self.dim < 0 or (self.variant in self.baselines) != (self.dim == 0):
-            raise ValueError("use dim=0 for linear baselines and a positive dim otherwise")
+def select_evaluation_runs[T: ModelSpec](
+    tuning: pd.DataFrame,
+    evaluation_seeds: SeedGrid,
+    specs: Sequence[T],
+) -> tuple[Run[T], ...]:
+    """Share a trajectory across all budgets that selected the same learning rate."""
+    models = {(spec.variant, spec.dim): spec for spec in specs}
+    rates = select_learning_rates(
+        tuning, curve_columns=CURVE_COLUMNS, validation_metric=BINARY_OBJECTIVE.validation_metric
+    )
+    groups = rates.groupby(["model", "dim", "selected_lr"], sort=False).train_size
+    return tuple(
+        Run(data, models[model, dim], lr, init, tuple(sorted(sizes)))
+        for (model, dim, lr), sizes in groups
+        for data, init in evaluation_seeds
+    )
 
 
-@dataclass(frozen=True)
-class Run[T]:
-    data_seed: int
-    model_spec: T
-    lr: float
-    init_seed: int
-    checkpoints: tuple[int, ...]
+def _run_phase(phase, runs, *, prepare_run, workers, progress, progress_file):
+    desc = "Tuning (train + validation)" if phase == "tuning" else "Evaluation (retrain + test)"
+    frames = run_many(
+        partial(run_one, prepare_run=prepare_run, phase=phase),
+        runs,
+        workers=workers,
+        desc=desc,
+        unit="trajectory",
+        progress=progress,
+        progress_file=progress_file,
+    )
+    if progress:
+        _report_timings(phase, frames, progress_file)
+    return pd.concat(frames, ignore_index=True)
 
 
 def run_one(run: Run, *, prepare_run: Callable[[Run], tuple[SplitTask, nn.Module]], phase: str):
+    """Collect one row per checkpoint, evaluating only the split for this phase."""
     task, model = prepare_run(run)
     objective = BINARY_OBJECTIVE
     if phase == "tuning":
@@ -132,6 +172,7 @@ def _report_timings(
     results: list[pd.DataFrame],
     progress_file: TextIO | None,
 ) -> None:
+    """Sum cumulative times at the last checkpoint of each trajectory."""
     evaluation_prefix = "val" if phase == "tuning" else "test"
     train_seconds = sum(result["train_seconds"].iloc[-1] for result in results)
     evaluation_seconds = sum(result[f"{evaluation_prefix}_seconds"].iloc[-1] for result in results)
@@ -144,63 +185,57 @@ def _report_timings(
     )
 
 
-def run_grid(
-    profile: Profile,
-    specs: Sequence[ModelSpec],
-    prepare_run: Callable,
-    *,
-    train_pool_size: int,
-    workers: int,
-    progress: bool,
-    progress_file: TextIO | None,
+@dataclass(frozen=True)
+class Run[T]:
+    """One initialization and data order trained at a fixed rate for one or more budgets."""
+
+    data_seed: int
+    model_spec: T
+    lr: float
+    init_seed: int
+    checkpoints: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class ModelSpec:
+    """A model family and its reference spectral dimension, zero for a baseline."""
+
+    variant: str
+    dim: int = 0
+
+    baselines: ClassVar[tuple[str, ...]] = ("linear",)
+    scaled: ClassVar[tuple[str, ...]] = ("spectral",)
+
+    @classmethod
+    def grid(cls, profile: Profile, variant: str | None = None) -> list[Self]:
+        """Include each baseline once and compare the other models at each capacity."""
+        specs = [cls(name) for name in cls.baselines]
+        specs.extend(cls(name, dim) for dim, name in product(profile.dims, cls.scaled))
+        if variant is None:
+            return specs
+        if variant not in cls.variants():
+            raise ValueError(f"unknown variant {variant!r}")
+        return [spec for spec in specs if spec.variant == variant]
+
+    def __post_init__(self):
+        if self.variant not in self.variants():
+            raise ValueError(f"unknown variant {self.variant!r}")
+        if self.dim < 0 or (self.variant in self.baselines) != (self.dim == 0):
+            raise ValueError("use dim=0 for linear baselines and a positive dim otherwise")
+
+    @classmethod
+    def variants(cls) -> tuple[str, ...]:
+        return cls.baselines + cls.scaled
+
+
+def summarize_results(
+    raw: pd.DataFrame, profile: Profile, specs: Sequence[ModelSpec]
 ) -> pd.DataFrame:
-    def run_phase(phase, runs, desc):
-        frames = run_many(
-            partial(run_one, prepare_run=prepare_run, phase=phase),
-            runs,
-            workers=workers,
-            desc=desc,
-            unit="trajectory",
-            progress=progress,
-            progress_file=progress_file,
-        )
-        if progress:
-            _report_timings(phase, frames, progress_file)
-        return pd.concat(frames, ignore_index=True)
-
-    seeds = profile.tuning_seeds
-    candidates = [
-        Run(data, spec, lr, init, profile.train_sizes)
-        for data, spec, lr, init in product(seeds.data_seeds, specs, profile.lrs, seeds.init_seeds)
-    ]
-    tuning = run_phase("tuning", candidates, "Tuning (train + validation)")
-    selected = select_evaluation_runs(tuning, profile.evaluation_seeds, specs)
-    evaluation = run_phase("evaluation", selected, "Evaluation (retrain + test)")
-    results = pd.concat([tuning, evaluation], ignore_index=True)
-    return results.assign(train_pool_size=train_pool_size).loc[:, RAW_COLUMNS]
-
-
-def _selected_rates(tuning: pd.DataFrame) -> pd.DataFrame:
-    return select_learning_rates(
-        tuning,
-        curve_columns=CURVE_COLUMNS,
-        validation_metric=BINARY_OBJECTIVE.validation_metric,
-    )
-
-
-def select_evaluation_runs[T: ModelSpec](
-    tuning: pd.DataFrame,
-    evaluation_seeds: SeedGrid,
-    specs: Sequence[T],
-) -> tuple[Run[T], ...]:
-    """Share a trajectory across all budgets that selected the same learning rate."""
-    models = {(spec.variant, spec.dim): spec for spec in specs}
-    rates = _selected_rates(tuning)
-    groups = rates.groupby(["model", "dim", "selected_lr"], sort=False).train_size
-    return tuple(
-        Run(data, models[model, dim], lr, init, tuple(sorted(sizes)))
-        for (model, dim, lr), sizes in groups
-        for data, init in evaluation_seeds
+    """Aggregate test scores over evaluation seeds at each budget and capacity."""
+    return summarize_quantiles(
+        select_evaluations(raw, profile, specs),
+        group_columns=["train_pool_size", *CURVE_COLUMNS, "selected_lr"],
+        metrics=TEST_METRICS,
     )
 
 
@@ -222,26 +257,6 @@ def select_evaluations(
     )
 
 
-def summarize_results(
-    raw: pd.DataFrame, profile: Profile, specs: Sequence[ModelSpec]
-) -> pd.DataFrame:
-    return summarize_quantiles(
-        select_evaluations(raw, profile, specs),
-        group_columns=["train_pool_size", *CURVE_COLUMNS, "selected_lr"],
-        metrics=TEST_METRICS,
-    )
-
-
-def build_arg_parser(profiles, variants, chunk_size) -> argparse.ArgumentParser:
-    parser = experiment_parser(profiles)
-    parser.add_argument("--data", type=Path, required=True)
-    parser.add_argument("--cache-dir", type=Path)
-    parser.add_argument("--variant", choices=variants)
-    parser.add_argument("--chunk-size", type=int, default=chunk_size)
-    parser.add_argument("--write-mode", choices=WRITE_MODES, default="overwrite")
-    return parser
-
-
 def run_cli(name, args, profiles, run_profile):
     raw = run_profile(
         profiles[args.profile],
@@ -254,3 +269,13 @@ def run_cli(name, args, profiles, run_profile):
     )
     out = args.out or result_path(name, args.profile, args.variant, directory=args.out_dir)
     write_results(raw, out, write_mode=args.write_mode)
+
+
+def build_arg_parser(profiles, variants, chunk_size) -> argparse.ArgumentParser:
+    parser = experiment_parser(profiles)
+    parser.add_argument("--data", type=Path, required=True)
+    parser.add_argument("--cache-dir", type=Path)
+    parser.add_argument("--variant", choices=variants)
+    parser.add_argument("--chunk-size", type=int, default=chunk_size)
+    parser.add_argument("--write-mode", choices=WRITE_MODES, default="overwrite")
+    return parser
