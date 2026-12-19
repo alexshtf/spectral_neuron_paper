@@ -1,36 +1,25 @@
+import numpy as np
 import pandas as pd
 import pytest
 
-from paper.experiments.results import write_csv
+from paper.experiments.results import write_results
 
 
-def test_write_mode_appends_or_replaces_results(tmp_path):
-    path = tmp_path / "results.csv"
-    write_csv(pd.DataFrame({"value": [1]}), path, write_mode="append")
-    write_csv(pd.DataFrame({"value": [2]}), path, write_mode="append")
-    assert pd.read_csv(path)["value"].tolist() == [1, 2]
+def test_result_shards_round_trip_learning_rates_exactly(tmp_path):
+    path = tmp_path / "results.parquet"
+    rows = pd.DataFrame({"lr": np.geomspace(1e-4, 1e-1, 8)})
+    write_results(rows.iloc[:4], path)
+    write_results(rows.iloc[4:], path, write_mode="append")
+    pd.testing.assert_frame_equal(pd.read_parquet(path), rows, check_exact=True)
 
-    write_csv(pd.DataFrame({"value": [3]}), path)
-    assert pd.read_csv(path)["value"].tolist() == [3]
-
-
-def test_zstandard_result_path_round_trips_through_pandas(tmp_path):
-    path = tmp_path / "results.csv.zst"
-    expected = pd.DataFrame({"value": [1, 2, 3]})
-
-    write_csv(expected, path)
-
-    pd.testing.assert_frame_equal(pd.read_csv(path), expected)
+    write_results(rows.iloc[:2], path)
+    pd.testing.assert_frame_equal(pd.read_parquet(path), rows.iloc[:2], check_exact=True)
 
 
-def test_append_rejects_an_incompatible_csv_schema(tmp_path):
-    path = tmp_path / "results.csv"
-    original = "value,metric\n1,2\n"
-    path.write_text(original)
-
-    with pytest.raises(ValueError, match="CSV header"):
-        write_csv(
-            pd.DataFrame({"metric": [3], "value": [4]}), path, write_mode="append"
-        )
-
-    assert path.read_text() == original
+def test_incompatible_shard_leaves_existing_results_intact(tmp_path):
+    path = tmp_path / "results.parquet"
+    first = pd.DataFrame({"model": ["linear"], "test_logloss": [0.5]})
+    write_results(first, path)
+    with pytest.raises(ValueError, match="different columns"):
+        write_results(first.drop(columns="model"), path, write_mode="append")
+    pd.testing.assert_frame_equal(pd.read_parquet(path), first)

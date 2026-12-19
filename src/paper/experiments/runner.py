@@ -1,7 +1,31 @@
+import argparse
 from collections.abc import Callable, Iterable, Sized
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
 from typing import TextIO
 
+import torch
 from tqdm import tqdm
+
+from paper.experiments.results import DEFAULT_RUNS_DIR
+
+
+def _output_path(value: str) -> Path:
+    path = Path(value)
+    if path.suffix != ".parquet":
+        raise argparse.ArgumentTypeError("choose a .parquet file for experiment results")
+    return path
+
+
+def experiment_parser(profiles) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--profile", choices=profiles, default="sanity")
+    parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--quiet", action="store_true")
+    outputs = parser.add_mutually_exclusive_group()
+    outputs.add_argument("--out", type=_output_path, help="Output .parquet file")
+    outputs.add_argument("--out-dir", type=Path, default=DEFAULT_RUNS_DIR)
+    return parser
 
 
 def run_many[T, R](
@@ -28,12 +52,7 @@ def run_many[T, R](
     if workers == 1:
         return [function(item) for item in tqdm(items, **progress_options)]
 
-    from tqdm.contrib.concurrent import process_map
-
-    return process_map(
-        function,
-        items,
-        max_workers=workers,
-        chunksize=1,
-        **progress_options,
-    )
+    with ProcessPoolExecutor(
+        max_workers=workers, initializer=torch.set_num_threads, initargs=(1,)
+    ) as pool:
+        return list(tqdm(pool.map(function, items, buffersize=4 * workers), **progress_options))
