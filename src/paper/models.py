@@ -1,12 +1,10 @@
 from collections.abc import Callable
-from dataclasses import dataclass
 from math import isfinite, sqrt
-from typing import Literal
 
 import torch
 from torch import nn
 
-type ModelKind = Literal["unconstrained", "monotone"]
+
 SPECTRAL_MODEL = "symmetric"
 
 
@@ -355,30 +353,3 @@ class SparseSpectralNeuron(nn.Module):
         weighted = _weighted_lookup(self.feature_tril, feature_ids, feature_values)
         pencil = self.embedding(self.base_tril + weighted.sum(dim=-2))
         return torch.linalg.eigvalsh(pencil)[..., self.eig_idx]
-
-
-@dataclass(frozen=True)
-class ModelSpec:
-    dim: int
-    n_monotone: int = 0
-    eig_idx: int | None = None
-
-    @property
-    def spectral_model(self) -> str:
-        return "triangular-gram" if self.n_monotone else "symmetric"
-
-    @property
-    def kind(self) -> ModelKind:
-        return "monotone" if self.n_monotone else "unconstrained"
-
-
-def make_model(
-    spec: ModelSpec, input_dim: int, *, init_radius: float = 5.0
-) -> SpectralNeuron:
-    return SpectralNeuron(
-        input_dim,
-        spec.dim,
-        spec.eig_idx,
-        n_monotone=spec.n_monotone,
-        init_radius=init_radius,
-    )

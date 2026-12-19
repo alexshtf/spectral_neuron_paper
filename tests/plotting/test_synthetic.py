@@ -17,7 +17,6 @@ def _row(
     noise_std: float = 0.0,
 ) -> dict:
     return {
-        "spectral_model": {"unconstrained": "symmetric", "monotone": "triangular-gram"}.get(model, model),
         "target_kind": target_kind,
         "complexity": complexity,
         "noise_std": noise_std,
@@ -37,16 +36,22 @@ def test_scaling_plots_compare_symmetric_and_gram_without_merging_curves(target_
     }
     if target_kind != "general":
         variants["triangular-gram"] = ("PSD Gram", "--")
-    summary = pd.DataFrame([
-        _row(complexity=complexity, dim=dim,
-             model="monotone" if "triangular-gram" in variant else "unconstrained",
-             train_size=budget, target_kind=target_kind)
-        | {"spectral_model": variant, "median_test_rmse": (index + 1) / budget}
-        for complexity in (5, 10)
-        for dim in (3, 5)
-        for index, variant in enumerate(variants)
-        for budget in (32, 64)
-    ])
+    summary = pd.DataFrame(
+        [
+            _row(
+                complexity=complexity,
+                dim=dim,
+                model=variant,
+                train_size=budget,
+                target_kind=target_kind,
+            )
+            | {"median_test_rmse": (index + 1) / budget}
+            for complexity in (5, 10)
+            for dim in (3, 5)
+            for index, variant in enumerate(variants)
+            for budget in (32, 64)
+        ]
+    )
     plotter = plot_general_scaling if target_kind == "general" else plot_monotone_scaling
     fig = plotter(summary)
     axes = [ax for ax in fig.axes if ax.get_visible()]
@@ -79,7 +84,7 @@ def test_scaling_plots_reject_the_wrong_target_kind(plotter, target_kind):
             _row(
                 complexity=5,
                 dim=5,
-                model="unconstrained",
+                model="symmetric",
                 train_size=train_size,
                 target_kind=target_kind,
             )
@@ -101,7 +106,7 @@ def test_monotone_scaling_requires_the_intended_model_pair():
                 train_size=train_size,
                 target_kind="monotone",
             )
-            for model in ("unconstrained", "monotone", "extra")
+            for model in ("symmetric", "triangular-gram", "extra")
             for train_size in (32, 64)
         ]
     )
@@ -114,11 +119,14 @@ def test_monotone_scaling_rejects_mixed_target_families():
     summary = pd.DataFrame(
         [
             _row(
-                complexity=5, dim=5, model=model, train_size=32,
+                complexity=5,
+                dim=5,
+                model=model,
+                train_size=32,
                 target_kind=target_kind,
             )
             for target_kind in ("monotone", "monotone-both")
-            for model in ("unconstrained", "monotone")
+            for model in ("symmetric", "triangular-gram")
         ]
     )
 
@@ -132,16 +140,16 @@ def test_monotone_scaling_rejects_mixed_target_families():
         (
             plot_monotone_scaling,
             "monotone",
-            ("unconstrained", "monotone"),
+            ("symmetric", "triangular-gram"),
             4,
         ),
         (
             plot_monotone_scaling,
             "monotone-both",
-            ("unconstrained", "monotone"),
+            ("symmetric", "triangular-gram"),
             4,
         ),
-        (plot_general_scaling, "general", ("unconstrained",), 4),
+        (plot_general_scaling, "general", ("symmetric",), 4),
     ],
 )
 def test_scaling_plots_separate_noise_levels(

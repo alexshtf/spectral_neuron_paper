@@ -187,30 +187,6 @@ def evaluate_on(name: str, batches: BatchFactory, evaluate: Evaluator):
     return augment
 
 
-def fit_and_evaluate(
-    task: Task,
-    model: nn.Module,
-    *,
-    objective: Objective,
-    lr: float,
-    checkpoints: Iterable[int],
-) -> pd.DataFrame:
-    events = fts.pipe(
-        train_events(
-            task,
-            model,
-            lr=lr,
-            checkpoints=checkpoints,
-            loss=objective.loss,
-        ),
-        fts.augment(
-            evaluate_on("val", task.val_batches, objective.validation)
-        ),
-        fts.augment(evaluate_on("test", task.test_batches, objective.test)),
-    )
-    return fts.collect_pd(events)
-
-
 def at_train_sizes(
     train_sizes: Iterable[int],
 ) -> Callable[[Iterable[EventRecord]], Iterator[EventRecord]]:

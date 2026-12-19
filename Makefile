@@ -37,7 +37,7 @@ univariate bivariate bivariate-monotone-both:
 	mkdir -p "$(OUT_DIR)"
 	taskset -c 0-$$(( $(WORKERS) - 1 )) uv run python -m paper.experiments.$(subst -,_,$@) \
 		--profile "$(PROFILE)" --workers "$(WORKERS)" \
-		--out "$(OUT_DIR)/$(subst -,_,$@)_$(PROFILE).csv.zst"
+		--out-dir "$(OUT_DIR)"
 
 nist: DATA_FILE = $(NIST)
 rainfall: DATA_FILE = $(RAINFALL)

@@ -4,9 +4,9 @@ import numpy as np
 import pytest
 import torch
 
+from paper.experiments.synthetic import fit
 from paper.models import SpectralNeuron, make_seeded_model
 from paper.tasks import make_bivariate_task
-from paper.training import REGRESSION_OBJECTIVE, fit_and_evaluate
 
 
 def _pack(matrix: torch.Tensor) -> torch.Tensor:
@@ -195,10 +195,9 @@ def test_monotone_model_trains_with_finite_gradients_and_metrics():
     )
     model = make_seeded_model(SpectralNeuron, 2, 3, n_monotone=1, seed=1)
     initial = model.feature_tril.detach().clone()
-    metrics = fit_and_evaluate(
+    metrics = fit(
         task,
         model,
-        objective=REGRESSION_OBJECTIVE,
         lr=1e-2,
         checkpoints=(8, 16, 32),
     )

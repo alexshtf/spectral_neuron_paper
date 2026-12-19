@@ -1,39 +1,14 @@
 """Fit targets monotone in both coordinates with unconstrained and PSD pencils."""
 
-from typing import TextIO
-
-import pandas as pd
+from functools import partial
 
 from paper.experiments import synthetic
-from paper.experiments.synthetic import FitSpec, Profile
-from paper.targets import make_bivariate_target
-from paper.tasks import make_bivariate_task
 
 PROFILES = synthetic.standard_profiles(
     (5, 9, 13),
-    fits=(FitSpec("monotone-both", 0), FitSpec("monotone-both", 2)),
+    fits=(synthetic.FitSpec("monotone-both", 0), synthetic.FitSpec("monotone-both", 2)),
 )
-
-
-def run_profile(
-    profile: Profile,
-    *,
-    val_size: int = 4096,
-    test_size: int = 4096,
-    workers: int = 1,
-    progress: bool = False,
-    progress_file: TextIO | None = None,
-) -> pd.DataFrame:
-    return synthetic.run_profile(
-        profile,
-        make_target=make_bivariate_target,
-        make_task=make_bivariate_task,
-        val_size=val_size,
-        test_size=test_size,
-        workers=workers,
-        progress=progress,
-        progress_file=progress_file,
-    )
+run_profile = partial(synthetic.run_profile, input_dim=2)
 
 
 def main(argv: list[str] | None = None) -> None:

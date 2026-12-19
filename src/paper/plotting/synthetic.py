@@ -1,24 +1,7 @@
-from collections.abc import Callable
-from typing import cast
-
 import matplotlib.pyplot as plt
 import pandas as pd
 from matplotlib.figure import Figure, SubFigure
-
-from ._common import FigureContainer, _subplot_matrix
-
-SCALING_COLUMNS = {
-    "spectral_model",
-    "target_kind",
-    "complexity",
-    "noise_std",
-    "model",
-    "dim",
-    "train_size",
-    "median_test_rmse",
-    "q25_test_rmse",
-    "q75_test_rmse",
-}
+from matplotlib.layout_engine import ConstrainedLayoutEngine
 
 # Compare free symmetric coefficients with a PSD Gram monotone tail.
 CURVE_STYLES = {
@@ -28,29 +11,13 @@ CURVE_STYLES = {
 SYNTHETIC_TRAIN_SIZE_LABEL = "training-sample budget"
 
 
-def _plot_curve(
-    ax,
-    group: pd.DataFrame,
-    *,
-    label: str,
-    color: str | None = None,
-    linestyle: str | None = None,
-) -> None:
-    group = group.sort_values("train_size")
-    x = group["train_size"].to_numpy()
-    median = group["median_test_rmse"].to_numpy()
-    q25 = group["q25_test_rmse"].to_numpy()
-    q75 = group["q75_test_rmse"].to_numpy()
-    plot_kwargs = {"marker": "o", "label": label}
-    fill_kwargs = {"alpha": 0.15}
-    if color is not None:
-        plot_kwargs["color"] = color
-        fill_kwargs["color"] = color
-        fill_kwargs["linewidth"] = 0
-    if linestyle is not None:
-        plot_kwargs["linestyle"] = linestyle
-    ax.plot(x, median, **plot_kwargs)
-    ax.fill_between(x, q25, q75, **fill_kwargs)
+def _plot_curve(ax, group, label, color, linestyle):
+    curve = group.sort_values("train_size")
+    x = curve.train_size
+    ax.plot(x, curve.median_test_rmse, marker="o", label=label, color=color, linestyle=linestyle)
+    ax.fill_between(
+        x, curve.q25_test_rmse, curve.q75_test_rmse, alpha=0.15, color=color, linewidth=0
+    )
 
 
 def _finish_scaling_axis(ax, data: pd.DataFrame) -> None:
@@ -63,100 +30,49 @@ def _finish_scaling_axis(ax, data: pd.DataFrame) -> None:
 
 
 def _add_shared_legend(fig, axes, *, borderaxespad: float = 0.5) -> None:
-    handles = []
-    labels = []
-
-    for ax in axes:
-        ax_handles, ax_labels = ax.get_legend_handles_labels()
-        for handle, label in zip(ax_handles, ax_labels):
-            if label not in labels:
-                handles.append(handle)
-                labels.append(label)
-
-    if handles:
-        fig.legend(
-            handles,
-            labels,
-            loc="outside upper center",
-            ncols=min(4, len(labels)),
-            frameon=False,
-            borderaxespad=borderaxespad,
-        )
-
-
-def _check_scaling_columns(summary: pd.DataFrame) -> None:
-    missing = SCALING_COLUMNS.difference(summary.columns)
-    if missing:
-        raise ValueError(f"summary is missing columns: {sorted(missing)}")
-    unknown = set(summary["spectral_model"]) - CURVE_STYLES.keys()
-    if unknown:
-        raise ValueError(f"unknown spectral models: {sorted(unknown)}")
+    lines = {line.get_label(): line for ax in axes for line in ax.lines}
+    fig.legend(
+        list(lines.values()),
+        list(lines),
+        loc="outside upper center",
+        ncols=min(4, len(lines)),
+        frameon=False,
+        borderaxespad=borderaxespad,
+    )
 
 
 def _check_target_kind(summary: pd.DataFrame, *expected: str) -> None:
+    unknown = set(summary.model) - CURVE_STYLES.keys()
+    if unknown:
+        raise ValueError(f"unknown spectral models: {sorted(unknown)}")
     target_kinds = sorted(summary["target_kind"].dropna().unique())
     if len(target_kinds) != 1 or target_kinds[0] not in expected:
-        raise ValueError(
-            f"expected target_kind to be one of {expected}, got {target_kinds}"
-        )
+        raise ValueError(f"expected target_kind to be one of {expected}, got {target_kinds}")
 
 
-def _noise_stds(summary: pd.DataFrame) -> list[float]:
-    if summary["noise_std"].isna().any():
-        raise ValueError("noise_std must not contain missing values")
-    return sorted(summary["noise_std"].unique().tolist())
-
-
-def _noise_title(noise_std: float) -> str:
+def _noise_title(noise_std) -> str:
     if noise_std == 0:
         return "Noiseless training (σ = 0)"
     return f"Noisy training (σ = {noise_std:g})"
 
 
-def _comparison_figure_size(summary: pd.DataFrame) -> tuple[float, float]:
-    return (
-        4.0 * summary["dim"].nunique(),
-        3.0 * summary["complexity"].nunique(),
-    )
-
-
-def _plot_comparison(
-    summary: pd.DataFrame,
-    *,
-    container: FigureContainer | None = None,
-) -> FigureContainer:
-    models = [name for name in CURVE_STYLES if name in set(summary["spectral_model"])]
-    complexities = sorted(summary["complexity"].unique())
-    dims = sorted(summary["dim"].unique())
-    fig, axs = _subplot_matrix(
-        len(complexities),
-        len(dims),
-        cell_width=4.0,
-        cell_height=3.0,
-        container=container,
-    )
+def _plot_panel(fig: Figure | SubFigure, summary: pd.DataFrame) -> None:
+    complexities = sorted(summary.complexity.unique())
+    dims = sorted(summary.dim.unique())
+    axs = fig.subplots(len(complexities), len(dims), squeeze=False)
 
     for row, complexity in enumerate(complexities):
         for col, dim in enumerate(dims):
             ax = axs[row, col]
-            sub = summary.loc[
-                (summary["complexity"] == complexity) & (summary["dim"] == dim)
-            ]
+            sub = summary.loc[(summary["complexity"] == complexity) & (summary["dim"] == dim)]
             if sub.empty:
                 ax.set_visible(False)
                 continue
 
-            for model in models:
-                group = sub.loc[sub["spectral_model"] == model]
+            for model, style in CURVE_STYLES.items():
+                group = sub.loc[sub.model == model]
                 if not group.empty:
-                    label, color, linestyle = CURVE_STYLES[model]
-                    _plot_curve(
-                        ax,
-                        group,
-                        label=label,
-                        color=color,
-                        linestyle=linestyle,
-                    )
+                    _plot_curve(ax, group, *style)
 
             ax.set_title(f"complexity={complexity}, dim={dim}")
             _finish_scaling_axis(ax, sub)
@@ -167,54 +83,30 @@ def _plot_comparison(
         borderaxespad=2 if isinstance(fig, SubFigure) else 0.5,
     )
 
-    return fig
 
-
-def _plot_noise_subfigures(
-    summary: pd.DataFrame,
-    plotter: Callable[..., FigureContainer],
-    figure_size: tuple[float, float],
-) -> Figure:
-    noise_stds = _noise_stds(summary)
-    width, height = figure_size
-    fig = plt.figure(
-        figsize=(width, height * len(noise_stds)),
-        layout="constrained",
-    )
-    fig.get_layout_engine().set(h_pad=0.12)
-    subfigures = fig.subfigures(len(noise_stds), 1, squeeze=False).ravel()
-
-    for noise_std, subfigure in zip(noise_stds, subfigures):
-        noise_summary = summary.loc[summary["noise_std"] == noise_std]
-        subfigure.suptitle(_noise_title(noise_std), fontsize="x-large")
-        plotter(noise_summary, container=subfigure)
-
+def _plot_scaling(summary: pd.DataFrame) -> Figure:
+    noise_levels = summary.groupby("noise_std")
+    width = 4 * summary.dim.nunique()
+    height = 3 * summary.complexity.nunique() * len(noise_levels)
+    layout = ConstrainedLayoutEngine(h_pad=0.12 if len(noise_levels) > 1 else None)
+    fig = plt.figure(figsize=(width, height), layout=layout)
+    if len(noise_levels) == 1:
+        _plot_panel(fig, summary)
+    else:
+        panels = fig.subfigures(len(noise_levels), 1, squeeze=False).ravel()
+        for (noise, rows), panel in zip(noise_levels, panels):
+            panel.suptitle(_noise_title(noise), fontsize="x-large")
+            _plot_panel(panel, rows)
     return fig
 
 
 def plot_general_scaling(summary: pd.DataFrame) -> Figure:
-    _check_scaling_columns(summary)
     _check_target_kind(summary, "general")
-    if len(_noise_stds(summary)) > 1:
-        return _plot_noise_subfigures(
-            summary,
-            _plot_comparison,
-            _comparison_figure_size(summary),
-        )
-    return cast(Figure, _plot_comparison(summary))
+    return _plot_scaling(summary)
 
 
 def plot_monotone_scaling(summary: pd.DataFrame) -> Figure:
-    _check_scaling_columns(summary)
     _check_target_kind(summary, "monotone", "monotone-both")
-    if set(summary["model"].unique()) != {"unconstrained", "monotone"}:
-        raise ValueError(
-            "monotone scaling expects unconstrained and monotone models"
-        )
-    if len(_noise_stds(summary)) > 1:
-        return _plot_noise_subfigures(
-            summary,
-            _plot_comparison,
-            _comparison_figure_size(summary),
-        )
-    return cast(Figure, _plot_comparison(summary))
+    if set(summary.model) != CURVE_STYLES.keys():
+        raise ValueError("monotone scaling expects unconstrained and monotone models")
+    return _plot_scaling(summary)

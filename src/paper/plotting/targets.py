@@ -1,13 +1,31 @@
+from math import ceil, sqrt
+
+import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.figure import Figure
 
 from paper.targets import TargetSpec, make_bivariate_target, make_target
 
-from ._common import _subplot_grid
+
+def _gallery_grid(count: int, *, cell_width: float, cell_height: float):
+    if not count:
+        raise ValueError("at least one target is required")
+    cols = ceil(sqrt(count))
+    rows = ceil(count / cols)
+    fig, axes = plt.subplots(
+        rows,
+        cols,
+        squeeze=False,
+        figsize=(cell_width * cols, cell_height * rows),
+        layout="constrained",
+    )
+    for ax in axes.flat[count:]:
+        ax.set_visible(False)
+    return fig, axes.flat
 
 
 def plot_target_gallery(specs: list[TargetSpec]) -> Figure:
-    fig, axes = _subplot_grid(len(specs), cell_width=4, cell_height=3)
+    fig, axes = _gallery_grid(len(specs), cell_width=4, cell_height=3)
 
     for spec, ax in zip(specs, axes):
         target = make_target(spec)
@@ -18,13 +36,11 @@ def plot_target_gallery(specs: list[TargetSpec]) -> Figure:
     return fig
 
 
-def plot_bivariate_target_gallery(
-    specs: list[TargetSpec], *, resolution: int = 200
-) -> Figure:
+def plot_bivariate_target_gallery(specs: list[TargetSpec], *, resolution: int = 200) -> Figure:
     if resolution < 2:
         raise ValueError(f"resolution must be at least 2; got {resolution}")
 
-    fig, axes = _subplot_grid(len(specs), cell_width=4.5, cell_height=4)
+    fig, axes = _gallery_grid(len(specs), cell_width=4.5, cell_height=4)
 
     for spec, ax in zip(specs, axes):
         target = make_bivariate_target(spec)

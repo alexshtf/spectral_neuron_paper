@@ -1,10 +1,10 @@
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from typing import Literal
 
 import numpy as np
 import scipy.interpolate as interp
-
 
 type ArrayTarget = Callable[[np.ndarray], np.ndarray]
 type TargetKind = Literal["general", "monotone", "monotone-both", "convex"]
@@ -112,12 +112,8 @@ def random_monotone_2d(
         rng = np.random.default_rng(42)
 
     knots = np.linspace(lower, upper, complexity)
-    values = np.cumsum(
-        np.exp(rng.normal(0.0, 1.0, size=(complexity, complexity))), axis=1
-    )
-    rows = interp.PchipInterpolator(
-        knots, _standardize(values).T, axis=0, extrapolate=False
-    )
+    values = np.cumsum(np.exp(rng.normal(0.0, 1.0, size=(complexity, complexity))), axis=1)
+    rows = interp.PchipInterpolator(knots, _standardize(values).T, axis=0, extrapolate=False)
 
     def target(x_np: np.ndarray) -> np.ndarray:
         x = np.asarray(x_np, dtype=float)
@@ -131,12 +127,8 @@ def random_monotone_2d(
         # Quintic smootherstep: a C2 convex blend between the adjacent rows.
         weight = t**3 * (10.0 + t * (-15.0 + 6.0 * t))
         row_values = rows(x[..., 1])
-        left_values = np.take_along_axis(
-            row_values, left[..., None], axis=-1
-        )[..., 0]
-        right_values = np.take_along_axis(
-            row_values, (left + 1)[..., None], axis=-1
-        )[..., 0]
+        left_values = np.take_along_axis(row_values, left[..., None], axis=-1)[..., 0]
+        right_values = np.take_along_axis(row_values, (left + 1)[..., None], axis=-1)[..., 0]
         return np.asarray((1.0 - weight) * left_values + weight * right_values)
 
     return target
@@ -189,9 +181,7 @@ def random_monotone_both_2d(
 
     def target(x_np: np.ndarray) -> np.ndarray:
         x = np.asarray(x_np, dtype=float)
-        return np.einsum(
-            "...i,ij,...j->...", basis(x[..., 0]), coefficients, basis(x[..., 1])
-        )
+        return np.einsum("...i,ij,...j->...", basis(x[..., 0]), coefficients, basis(x[..., 1]))
 
     return target
 
@@ -232,41 +222,24 @@ def random_convex_1d(
     return lambda x_np: _eval_1d(spline, x_np)
 
 
-def make_target(spec: TargetSpec) -> ArrayTarget:
-    rng = np.random.default_rng(spec.seed)
-
-    match spec.kind:
-        case "general":
-            return random_general_1d(
-                spec.complexity, lower=spec.lower, upper=spec.upper, rng=rng
-            )
-        case "monotone":
-            return random_monotone_1d(
-                spec.complexity, lower=spec.lower, upper=spec.upper, rng=rng
-            )
-        case "convex":
-            return random_convex_1d(
-                spec.complexity, lower=spec.lower, upper=spec.upper, rng=rng
-            )
-        case _:
-            raise ValueError(spec.kind)
+_TARGETS = {
+    (1, "general"): random_general_1d,
+    (1, "monotone"): random_monotone_1d,
+    (1, "convex"): random_convex_1d,
+    (2, "general"): random_general_2d,
+    (2, "monotone"): random_monotone_2d,
+    (2, "monotone-both"): random_monotone_both_2d,
+}
 
 
-def make_bivariate_target(spec: TargetSpec) -> ArrayTarget:
-    rng = np.random.default_rng(spec.seed)
+def make_target(spec: TargetSpec, *, input_dim: int = 1) -> ArrayTarget:
+    factory = _TARGETS[input_dim, spec.kind]
+    return factory(
+        spec.complexity,
+        lower=spec.lower,
+        upper=spec.upper,
+        rng=np.random.default_rng(spec.seed),
+    )
 
-    match spec.kind:
-        case "general":
-            return random_general_2d(
-                spec.complexity, lower=spec.lower, upper=spec.upper, rng=rng
-            )
-        case "monotone":
-            return random_monotone_2d(
-                spec.complexity, lower=spec.lower, upper=spec.upper, rng=rng
-            )
-        case "monotone-both":
-            return random_monotone_both_2d(
-                spec.complexity, lower=spec.lower, upper=spec.upper, rng=rng
-            )
-        case _:
-            raise ValueError(f"unsupported bivariate target kind: {spec.kind}")
+
+make_bivariate_target = partial(make_target, input_dim=2)
