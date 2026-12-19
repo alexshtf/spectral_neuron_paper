@@ -1,5 +1,5 @@
 import sys
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from itertools import product
@@ -19,6 +19,7 @@ from paper.training import (
     fit_validation_trajectory,
 )
 from paper.tuning import (
+    SeedGrid,
     same_learning_rates,
     select_learning_rates,
     select_rows_at_learning_rates,
@@ -61,18 +62,6 @@ class ScalingSchema:
             self.validation_metric,
             *self.test_metrics,
         )
-
-
-@dataclass(frozen=True)
-class SeedGrid:
-    data_seeds: range = range(1)
-    init_seeds: range = range(1)
-
-    def __len__(self) -> int:
-        return len(self.data_seeds) * len(self.init_seeds)
-
-    def __iter__(self) -> Iterator[tuple[int, int]]:
-        return product(self.data_seeds, self.init_seeds)
 
 
 @dataclass(frozen=True)

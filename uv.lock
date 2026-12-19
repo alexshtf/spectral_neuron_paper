@@ -354,15 +354,15 @@ wheels = [
 
 [[package]]
 name = "fitstream"
-version = "0.3.1"
+version = "0.5.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "torch", version = "2.15.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'darwin'" },
     { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform != 'darwin'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/46/54/221c57b2c79325b507edec1227525a9ecf3b21f499bc137bb8e638aafdec/fitstream-0.3.1.tar.gz", hash = "sha256:f062d9863cebb48b21fbf61e863c19da7ab9b4b83febb54b15e78cf1c952d615", size = 14873, upload-time = "2026-04-02T14:21:44.666Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/92/3e/92a2744315c6210e0348133121f48aee85202c5c65c89a49ca53875cdfa4/fitstream-0.5.0.tar.gz", hash = "sha256:69fb2bc3ee67fcf182a804c3c4c5acb62630079ec0f9eafe12efad0609662be5", size = 27219, upload-time = "2026-10-31T17:55:08.501Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/10/e0/84b9ea0f1381b83f9d5550c26ead729ffd58d78937649d4b58d8e8f61448/fitstream-0.3.1-py3-none-any.whl", hash = "sha256:f80449c18472cc908f265826149ddb362c0ee17e425082ab524810462e3a9288", size = 16510, upload-time = "2026-04-02T14:21:43.485Z" },
+    { url = "https://files.pythonhosted.org/packages/17/d1/5f3ac6619982da8c76da49b39c41bbd4132560d96a0059e63579b6eada3d/fitstream-0.5.0-py3-none-any.whl", hash = "sha256:11b01e27b621206f54bd7358b98d625aea72f9e592106bdc909718fb24b5fdd0", size = 23521, upload-time = "2026-10-31T17:55:07.185Z" },
 ]
 
 [[package]]
@@ -1620,7 +1620,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "fitstream", specifier = ">=0.3.1,<0.4.0" },
+    { name = "fitstream", specifier = ">=0.5,<0.6" },
     { name = "matplotlib", specifier = ">=3.11.0,<4.0.0" },
     { name = "numpy", specifier = ">=2.4.6,<3.0.0" },
     { name = "pandas", specifier = ">=3.0.5,<4.0.0" },

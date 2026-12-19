@@ -134,7 +134,7 @@ def fit_until_plateau(
             checkpoints=range(interval, interval * (profile.max_checks + 1), interval),
         ),
         fts.augment(
-            evaluate_on("val", validation, experiment.objective.validation_metrics)
+            evaluate_on("val", validation, experiment.objective.validation)
         ),
         fts.early_stop(metric, patience=profile.patience, min_delta=experiment.min_delta),
     )

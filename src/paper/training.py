@@ -1,6 +1,10 @@
-from collections.abc import Callable, Iterable, Iterator
+"""FitStream sources and metrics for training budgets measured in examples."""
+
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
+from itertools import pairwise
 from time import perf_counter
 from typing import Any
 
@@ -8,21 +12,14 @@ import fitstream as fts
 import pandas as pd
 import torch
 from torch import nn
+from torch.nn import functional as F
 
-from paper.tasks import Batch, ModelInputs, Task, TrainTask
-
+from paper.tasks import Batch, Task, TrainTask
 
 type EventRecord = dict[str, Any]
 type BatchFactory = Callable[[], Iterable[Batch]]
 type Loss = Callable[[torch.Tensor, torch.Tensor], torch.Tensor]
 type Evaluator = Callable[[nn.Module, Iterable[Batch]], dict[str, float]]
-
-
-@dataclass(frozen=True)
-class Objective:
-    loss: Loss
-    validation_metrics: Evaluator
-    test_metrics: Evaluator
 
 
 def _checkpoints(values: Iterable[int]) -> tuple[int, ...]:
@@ -45,39 +42,33 @@ def training_checkpoints(
     return checkpoints
 
 
-def _adam_optimizers(
-    model: nn.Module,
-    *,
-    lr: float,
-) -> list[torch.optim.Optimizer]:
-    sparse_parameters = [
-        module.weight
-        for module in model.modules()
-        if isinstance(module, nn.Embedding) and module.sparse
-    ]
-    sparse_ids = {id(parameter) for parameter in sparse_parameters}
-    dense_parameters = [
-        parameter for parameter in model.parameters() if id(parameter) not in sparse_ids
-    ]
-
-    optimizers: list[torch.optim.Optimizer] = []
-    if dense_parameters:
-        optimizers.append(torch.optim.Adam(dense_parameters, lr=lr))
-    if sparse_parameters:
-        optimizers.append(torch.optim.SparseAdam(sparse_parameters, lr=lr))
-    return optimizers
+def validate_checkpoints(values: Sequence[int], *, batch_size: int) -> None:
+    if not values or values[0] <= 0 or any(a >= b for a, b in pairwise(values)):
+        raise ValueError("checkpoints must be positive and strictly increasing")
+    if any(size % batch_size for size in values[:-1]):
+        raise ValueError("nonterminal checkpoints must be divisible by batch_size")
 
 
-def _predict(
-    model: nn.Module, model_inputs: ModelInputs, labels: torch.Tensor
-) -> torch.Tensor:
-    predictions = model(*model_inputs)
+def _adam_optimizers(model: nn.Module, *, lr: float) -> Iterator[torch.optim.Optimizer]:
+    sparse = {
+        layer.weight
+        for layer in model.modules()
+        if isinstance(layer, nn.Embedding) and layer.sparse
+    }
+    # Keep model order within each optimizer.
+    dense = [p for p in model.parameters() if p not in sparse]
+    if dense:
+        yield torch.optim.Adam(dense, lr=lr)
+    if sparse:
+        yield torch.optim.SparseAdam((p for p in model.parameters() if p in sparse), lr=lr)
+
+
+def _predict(model: nn.Module, batch: Batch) -> tuple[torch.Tensor, torch.Tensor]:
+    inputs, labels = batch
+    predictions = model(*inputs)
     if predictions.shape != labels.shape:
-        raise ValueError(
-            f"predictions have shape {tuple(predictions.shape)}; "
-            f"labels have shape {tuple(labels.shape)}"
-        )
-    return predictions
+        raise ValueError(f"prediction and label shapes differ: {predictions.shape}, {labels.shape}")
+    return predictions, labels
 
 
 def train_events(
@@ -85,139 +76,112 @@ def train_events(
     model: nn.Module,
     *,
     lr: float,
-    checkpoints: Iterable[int],
+    checkpoints: Sequence[int],
     loss: Loss,
 ) -> Iterator[fts.Event]:
-    checkpoints = _checkpoints(checkpoints)
-
-    optimizers = _adam_optimizers(model, lr=lr)
-    batches = iter(task.train_batches(checkpoints[-1]))
-    step = 0
-    examples_seen = 0
-    train_seconds = 0.0
-
+    """Train one continuous stream, yielding the live model after each requested update."""
+    optimizers = tuple(_adam_optimizers(model, lr=lr))
+    batches = task.train_batches(checkpoints[-1])
+    step = seen = 0
+    elapsed = 0.0
     for checkpoint in checkpoints:
         model.train()
-        segment_started = perf_counter()
-        for model_inputs, labels in batches:
-            batch_loss = loss(_predict(model, model_inputs, labels), labels)
-
+        start = perf_counter()
+        for batch in batches:
+            predictions, labels = _predict(model, batch)
             model.zero_grad(set_to_none=True)
-            batch_loss.backward()
+            loss(predictions, labels).backward()
             for optimizer in optimizers:
                 optimizer.step()
-
             step += 1
-            examples_seen += len(labels)
-            if examples_seen >= checkpoint:
+            seen += len(labels)
+            if seen >= checkpoint:
                 break
 
-        train_seconds += perf_counter() - segment_started
-        assert examples_seen == checkpoint, (
-            f"training stream reached {examples_seen} examples; "
-            f"expected checkpoint {checkpoint}"
+        elapsed += perf_counter() - start
+        assert seen == checkpoint, (
+            f"training stream reached {seen} examples; expected checkpoint {checkpoint}"
         )
-        yield fts.Event(
-            step=step,
-            train_size=examples_seen,
-            train_seconds=train_seconds,
-            model=model,
-        )
+        yield fts.Event(step=step, train_size=seen, train_seconds=elapsed, model=model)
 
-    sentinel = object()
-    assert next(batches, sentinel) is sentinel, (
-        f"training stream yielded more than {checkpoints[-1]} examples"
-    )
+    assert next(batches, None) is None, f"training stream yielded more than {seen} examples"
+
+
+@contextmanager
+def evaluating(model: nn.Module):
+    """Temporarily disable training behavior and gradient tracking."""
+    modes = [(module, module.training) for module in model.modules()]
+    model.eval()
+    try:
+        with torch.inference_mode():
+            yield
+    finally:
+        for module, training in modes:
+            module.training = training
 
 
 def evaluate_binary(
-    model: nn.Module,
-    batches: Iterable[Batch],
-    *,
-    include_brier: bool = True,
+    model: nn.Module, batches: Iterable[Batch], *, include_brier: bool = True
 ) -> dict[str, float]:
-    was_training = model.training
-    model.eval()
-    total_logloss = 0.0
-    total_brier = 0.0
-    total_samples = 0
-    try:
-        with torch.inference_mode():
-            for model_inputs, labels in batches:
-                logits = _predict(model, model_inputs, labels)
-                total_logloss += nn.functional.binary_cross_entropy_with_logits(
-                    logits, labels, reduction="sum"
-                ).item()
-                if include_brier:
-                    total_brier += (
-                        (torch.sigmoid(logits) - labels).square().sum().item()
-                    )
-                total_samples += len(labels)
-    finally:
-        model.train(was_training)
-
-    if total_samples == 0:
-        raise ValueError("evaluation data must not be empty")
-    metrics = {"logloss": total_logloss / total_samples}
+    logloss = brier = 0.0
+    count = 0
+    with evaluating(model):
+        for batch in batches:
+            logits, labels = _predict(model, batch)
+            logloss += F.binary_cross_entropy_with_logits(logits, labels, reduction="sum").item()
+            if include_brier:
+                brier += (logits.sigmoid() - labels).square().sum().item()
+            count += len(labels)
+    metrics = {"logloss": logloss / count}
     if include_brier:
-        metrics["brier"] = total_brier / total_samples
+        metrics["brier"] = brier / count
     return metrics
 
 
-def evaluate_regression(
-    model: nn.Module,
-    batches: Iterable[Batch],
-) -> dict[str, float]:
-    was_training = model.training
-    model.eval()
-    squared_error: torch.Tensor | None = None
-    samples = 0
-    try:
-        with torch.inference_mode():
-            for model_inputs, labels in batches:
-                errors = _predict(model, model_inputs, labels) - labels
-                batch_error = errors.square().sum()
-                squared_error = (
-                    batch_error
-                    if squared_error is None
-                    else squared_error + batch_error
-                )
-                samples += labels.numel()
-    finally:
-        model.train(was_training)
+def evaluate_regression(model: nn.Module, batches: Iterable[Batch]) -> dict[str, float]:
+    squared_error = torch.zeros(())
+    count = 0
+    with evaluating(model):
+        for batch in batches:
+            predictions, labels = _predict(model, batch)
+            squared_error = squared_error + (predictions - labels).square().sum()
+            count += labels.numel()
+        return {"rmse": (squared_error / count).sqrt().item()}
 
-    if squared_error is None:
-        raise ValueError("evaluation data must not be empty")
-    return {"rmse": (squared_error / samples).sqrt().item()}
+
+@dataclass(frozen=True)
+class Objective:
+    loss: Loss
+    validation: Evaluator
+    test: Evaluator
+    validation_metric: str
 
 
 BINARY_OBJECTIVE = Objective(
-    loss=nn.functional.binary_cross_entropy_with_logits,
-    validation_metrics=partial(evaluate_binary, include_brier=False),
-    test_metrics=evaluate_binary,
+    loss=F.binary_cross_entropy_with_logits,
+    validation=partial(evaluate_binary, include_brier=False),
+    test=evaluate_binary,
+    validation_metric="val_logloss",
 )
 REGRESSION_OBJECTIVE = Objective(
-    loss=nn.functional.mse_loss,
-    validation_metrics=evaluate_regression,
-    test_metrics=evaluate_regression,
+    loss=F.mse_loss,
+    validation=evaluate_regression,
+    test=evaluate_regression,
+    validation_metric="val_rmse",
 )
 
 
-def evaluate_on(
-    name: str,
-    batches: BatchFactory,
-    evaluate: Evaluator,
-) -> Callable[[EventRecord], dict[str, float]]:
-    elapsed_seconds = 0.0
+def evaluate_on(name: str, batches: BatchFactory, evaluate: Evaluator):
+    """Build a FitStream augmenter. Each evaluation gets a fresh pass over the split."""
+    elapsed = 0.0
 
-    def augment(event: EventRecord) -> dict[str, float]:
-        nonlocal elapsed_seconds
-        started = perf_counter()
+    def augment(event):
+        nonlocal elapsed
+        start = perf_counter()
         metrics = evaluate(event["model"], batches())
-        elapsed_seconds += perf_counter() - started
-        return {
-            **{f"{name}_{key}": value for key, value in metrics.items()},
-            f"{name}_seconds": elapsed_seconds,
+        elapsed += perf_counter() - start
+        return {f"{name}_{key}": value for key, value in metrics.items()} | {
+            f"{name}_seconds": elapsed
         }
 
     return augment
@@ -240,9 +204,9 @@ def fit_and_evaluate(
             loss=objective.loss,
         ),
         fts.augment(
-            evaluate_on("val", task.val_batches, objective.validation_metrics)
+            evaluate_on("val", task.val_batches, objective.validation)
         ),
-        fts.augment(evaluate_on("test", task.test_batches, objective.test_metrics)),
+        fts.augment(evaluate_on("test", task.test_batches, objective.test)),
     )
     return fts.collect_pd(events)
 
@@ -312,7 +276,7 @@ def fit_validation_trajectory(
         loss=objective.loss,
         metric_name="val",
         batches=task.val_batches,
-        evaluate=objective.validation_metrics,
+        evaluate=objective.validation,
     )
 
 
@@ -334,5 +298,5 @@ def fit_test_trajectory(
         loss=objective.loss,
         metric_name="test",
         batches=task.test_batches,
-        evaluate=objective.test_metrics,
+        evaluate=objective.test,
     )
