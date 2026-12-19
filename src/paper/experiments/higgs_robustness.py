@@ -1,8 +1,6 @@
 import argparse
 from collections.abc import Iterable
-from dataclasses import dataclass
 from functools import partial
-from itertools import product
 from pathlib import Path
 from typing import TextIO
 
@@ -13,7 +11,6 @@ import torch
 
 from paper.corpus import default_cache_dir
 from paper.experiments.higgs_scaling import (
-    OPTIMIZER,
     PROFILES,
     RESULT_SCHEMA,
     HiggsModelSpec,
@@ -23,10 +20,9 @@ from paper.experiments.higgs_scaling import (
     make_task_model,
     validate_raw,
 )
-from paper.experiments.results import DEFAULT_RUNS_DIR, write_csv
-from paper.experiments.runner import run_many
+from paper.experiments.results import DEFAULT_RUNS_DIR, result_path, write_results
+from paper.experiments.runner import experiment_parser, run_many
 from paper.experiments.scaling import (
-    PROTOCOL,
     SelectedRun,
     select_evaluation_runs,
 )
@@ -37,75 +33,29 @@ from paper.higgs import (
     HiggsLayout,
     prepare_corpus,
 )
-from paper.models import SPECTRAL_MODEL, SpectralNeuron
+from paper.models import SpectralNeuron
 from paper.tasks import Batch
 from paper.training import (
     BINARY_OBJECTIVE,
+    evaluating,
     training_checkpoints,
     train_events,
 )
-
+from paper.tuning import check_grid
 
 NOISE_LEVEL = 0.5
 MAGNITUDE_BINS = 16
 RATIO_BINS = 100
 PERTURBATION_SEED = 0
 
-_BASE_RESULT_COLUMNS = [
-    "protocol",
-    "spectral_model",
-    "n_monotone",
-    "optimizer",
-    "train_pool_size",
-    "train_size",
-    "model",
-    "dim",
-    "lr",
-    "data_seed",
-    "init_seed",
-    "perturbation_seed",
-    "noise_level",
-    "feature_index",
-    "feature_name",
-    "feature_matrix_norm",
-    "magnitude_bin_index",
-    "magnitude_left",
-    "magnitude_right",
-    "total_count",
-    "zero_bound_count",
-    "above_bound_count",
-    "max_ratio",
-]
+_FEATURE_COLUMNS = ["dim", "data_seed", "init_seed", "feature_index"]
 
 
-def ratio_count_columns(bins: int = RATIO_BINS) -> list[str]:
-    return [f"ratio_bin_{bin_index:03d}_count" for bin_index in range(bins)]
-
-
-def result_columns(ratio_bins: int = RATIO_BINS) -> list[str]:
-    return _BASE_RESULT_COLUMNS + ratio_count_columns(ratio_bins)
-
-
-_RUN_COLUMNS = ["dim", "data_seed", "init_seed"]
-_FEATURE_COLUMNS = _RUN_COLUMNS + ["feature_index"]
-_HISTOGRAM_COLUMNS = _FEATURE_COLUMNS + ["magnitude_bin_index"]
-
-
-def _noise_level(value: float) -> float:
+def _noise_level(value: str | float) -> float:
     value = float(value)
     if not np.isfinite(value) or value <= 0:
         raise ValueError("noise level must be finite and positive")
     return value
-
-
-def _num_bins(value: int) -> int:
-    if not isinstance(value, (int, np.integer)) or isinstance(
-        value, (bool, np.bool_)
-    ):
-        raise TypeError("bins must be an integer")
-    if value <= 0:
-        raise ValueError("bins must be positive")
-    return int(value)
 
 
 def _final_checkpoint(profile: Profile) -> int:
@@ -140,109 +90,60 @@ def selected_runs(
     )
 
 
-def feature_matrices(
-    model: SpectralNeuron,
-    *,
-    dtype: torch.dtype | None = None,
-) -> torch.Tensor:
-    """Return A_1, ..., A_n for a dense spectral neuron."""
-    return model.coefficient_matrices(dtype=dtype)[1]
+class DeviationHistogram:
+    """Per-feature joint counts of perturbation magnitude and fraction of the Weyl bound."""
 
-
-@dataclass(frozen=True)
-class _HistogramChunk:
-    ratio_counts: torch.Tensor
-    total_counts: torch.Tensor
-    zero_bound_counts: torch.Tensor
-    above_bound_counts: torch.Tensor
-    max_ratios: torch.Tensor
-
-
-@dataclass
-class _HistogramAccumulator:
-    ratio_counts: torch.Tensor
-    total_counts: torch.Tensor
-    zero_bound_counts: torch.Tensor
-    above_bound_counts: torch.Tensor
-    max_ratios: torch.Tensor
-
-    def accumulate_feature_(
-        self, feature_index: int, chunk: _HistogramChunk
-    ) -> None:
-        self.ratio_counts[feature_index] += chunk.ratio_counts
-        self.total_counts[feature_index] += chunk.total_counts
-        self.zero_bound_counts[feature_index] += chunk.zero_bound_counts
-        self.above_bound_counts[feature_index] += chunk.above_bound_counts
-        self.max_ratios[feature_index] = torch.maximum(
-            self.max_ratios[feature_index], chunk.max_ratios
+    def __init__(
+        self,
+        features: int,
+        magnitude_bins: int,
+        ratio_bins: int,
+        *,
+        noise_level: float,
+        device=None,
+    ):
+        self.noise_level = noise_level
+        # Two extra columns count zero bounds and ratios above one.
+        self.counts = torch.zeros(
+            features, magnitude_bins, ratio_bins + 2, dtype=torch.long, device=device
+        )
+        self.max_ratios = torch.full(
+            (features, magnitude_bins), -torch.inf, dtype=torch.float64, device=device
         )
 
+    def update(self, feature, actual, bound, magnitude):
+        counts = self.counts[feature]
+        bins, columns = counts.shape
+        ratio_bins = columns - 2
+        row = (magnitude * bins / self.noise_level).long().clamp_max(bins - 1)
+        ratio = torch.where(bound > 0, actual / bound, -torch.inf)
+        # Endpoints belong to the last closed bin. Keep exceptions out of the density.
+        col = (ratio * ratio_bins).clamp(0, ratio_bins - 1).long()
+        col[bound == 0] = ratio_bins
+        col[ratio > 1] = ratio_bins + 1
+        joint = torch.bincount(row * columns + col, minlength=counts.numel())
+        counts += joint.view_as(counts)
+        self.max_ratios[feature].scatter_reduce_(0, row, ratio, reduce="amax")
 
-def _joint_histogram(
-    actual: torch.Tensor,
-    bound: torch.Tensor,
-    magnitude: torch.Tensor,
-    *,
-    noise_level: float,
-    magnitude_bins: int,
-    ratio_bins: int,
-) -> _HistogramChunk:
-    if not (actual.shape == bound.shape == magnitude.shape):
-        raise ValueError("actual deviations, bounds, and magnitudes must align")
-    if (
-        not torch.isfinite(actual).all()
-        or not torch.isfinite(bound).all()
-        or not torch.isfinite(magnitude).all()
-        or (actual < 0).any()
-        or (bound < 0).any()
-        or (magnitude < 0).any()
-        or (magnitude > noise_level).any()
-    ):
-        raise ValueError("deviations, bounds, and magnitudes are invalid")
-
-    magnitude_indices = (
-        (magnitude * magnitude_bins / noise_level)
-        .floor()
-        .to(torch.int64)
-        .clamp(max=magnitude_bins - 1)
-    )
-    totals = torch.bincount(magnitude_indices, minlength=magnitude_bins)
-
-    defined = bound > 0
-    ratios = torch.zeros_like(actual)
-    ratios[defined] = actual[defined] / bound[defined]
-    if not torch.isfinite(ratios[defined]).all():
-        raise ValueError("deviation ratios must be finite when the bound is nonzero")
-
-    above = defined & (ratios > 1)
-    included = defined & ~above
-    ratio_indices = (
-        (ratios * ratio_bins)
-        .floor()
-        .to(torch.int64)
-        .clamp(max=ratio_bins - 1)
-    )
-    joint_indices = magnitude_indices * ratio_bins + ratio_indices
-    counts = torch.bincount(
-        joint_indices[included], minlength=magnitude_bins * ratio_bins
-    ).reshape(magnitude_bins, ratio_bins)
-    zero_bounds = torch.bincount(
-        magnitude_indices[~defined], minlength=magnitude_bins
-    )
-    above_bounds = torch.bincount(
-        magnitude_indices[above], minlength=magnitude_bins
-    )
-    maxima = torch.full(
-        (magnitude_bins,), -torch.inf, dtype=actual.dtype, device=actual.device
-    )
-    maxima.scatter_reduce_(
-        0,
-        magnitude_indices[defined],
-        ratios[defined],
-        reduce="amax",
-        include_self=True,
-    )
-    return _HistogramChunk(counts, totals, zero_bounds, above_bounds, maxima)
+    def to_frame(self, matrix_norms):
+        features, bins, columns = self.counts.shape
+        feature, index = np.indices((features, bins)).reshape(2, -1)
+        counts = self.counts.cpu().numpy().reshape(-1, columns)
+        maxima = self.max_ratios.cpu().numpy().ravel()
+        return pd.DataFrame(
+            {
+                "noise_level": self.noise_level,
+                "feature_index": feature,
+                "feature_name": np.asarray(FEATURE_NAMES)[feature],
+                "feature_matrix_norm": matrix_norms.cpu().numpy()[feature],
+                "magnitude_bin_index": index,
+                "ratio_counts": list(counts[:, :-2]),
+                "total_count": counts.sum(axis=1),
+                "zero_bound_count": counts[:, -2],
+                "above_bound_count": counts[:, -1],
+                "max_ratio": np.where(np.isneginf(maxima), np.nan, maxima),
+            }
+        )
 
 
 def deviation_histograms(
@@ -254,115 +155,29 @@ def deviation_histograms(
     ratio_bins: int = RATIO_BINS,
     perturbation_seed: int = PERTURBATION_SEED,
 ) -> pd.DataFrame:
-    """Measure featurewise deviations under one signed uniform perturbation."""
-    noise_level = _noise_level(noise_level)
-    magnitude_bins = _num_bins(magnitude_bins)
-    ratio_bins = _num_bins(ratio_bins)
-    was_training = model.training
-
-    with torch.no_grad():
-        base, matrices = model.coefficient_matrices(dtype=torch.float64)
-    matrix_norms = torch.linalg.matrix_norm(matrices, ord=2)
-    device = base.device
-    total_counts = torch.zeros(
-        NUM_FEATURES,
-        magnitude_bins,
-        dtype=torch.int64,
-        device=device,
-    )
-    histograms = _HistogramAccumulator(
-        ratio_counts=torch.zeros(
-            NUM_FEATURES,
-            magnitude_bins,
-            ratio_bins,
-            dtype=torch.int64,
-            device=device,
-        ),
-        total_counts=total_counts,
-        zero_bound_counts=torch.zeros_like(total_counts),
-        above_bound_counts=torch.zeros_like(total_counts),
-        max_ratios=torch.full(
-            (NUM_FEATURES, magnitude_bins),
-            -torch.inf,
-            dtype=torch.float64,
-            device=device,
-        ),
-    )
+    """Perturb one coordinate at a time, sharing each batch's unperturbed pencils."""
     rng = np.random.default_rng(perturbation_seed)
-    test_rows = 0
-
-    model.eval()
-    try:
-        with torch.inference_mode():
-            for model_inputs, _ in batches:
-                (features,) = model_inputs
-                features = features.to(device=device, dtype=torch.float64)
-                base_matrices = base + torch.einsum(
-                    "...i,ijk->...jk", features, matrices
-                )
-                base_logits = torch.linalg.eigvalsh(base_matrices)[..., model.eig_idx]
-                perturbations = torch.from_numpy(
-                    rng.uniform(-noise_level, noise_level, size=features.shape)
-                ).to(device=device)
-
-                for feature_index in range(NUM_FEATURES):
-                    perturbation = perturbations[:, feature_index]
-                    perturbed_matrices = (
-                        base_matrices
-                        + perturbation[:, None, None] * matrices[feature_index]
-                    )
-                    perturbed_logits = torch.linalg.eigvalsh(perturbed_matrices)[
-                        ..., model.eig_idx
-                    ]
-                    actual = (perturbed_logits - base_logits).abs()
-                    magnitude = perturbation.abs()
-                    bound = magnitude * matrix_norms[feature_index]
-                    histograms.accumulate_feature_(
-                        feature_index,
-                        _joint_histogram(
-                            actual,
-                            bound,
-                            magnitude,
-                            noise_level=noise_level,
-                            magnitude_bins=magnitude_bins,
-                            ratio_bins=ratio_bins,
-                        ),
-                    )
-                test_rows += len(features)
-    finally:
-        model.train(was_training)
-
-    if test_rows == 0:
-        raise ValueError("test data must not be empty")
-
-    magnitude_edges = np.linspace(0.0, noise_level, magnitude_bins + 1)
-    feature_indices = np.repeat(np.arange(NUM_FEATURES), magnitude_bins)
-    magnitude_indices = np.tile(np.arange(magnitude_bins), NUM_FEATURES)
-    maxima = histograms.max_ratios.cpu().numpy()
-    ratio_counts = histograms.ratio_counts.cpu().numpy()
-    maxima[np.isneginf(maxima)] = np.nan
-    data = {
-        "noise_level": noise_level,
-        "feature_index": feature_indices,
-        "feature_name": np.asarray(FEATURE_NAMES)[feature_indices],
-        "feature_matrix_norm": np.repeat(
-            matrix_norms.cpu().numpy(), magnitude_bins
-        ),
-        "magnitude_bin_index": magnitude_indices,
-        "magnitude_left": magnitude_edges[magnitude_indices],
-        "magnitude_right": magnitude_edges[magnitude_indices + 1],
-        "total_count": histograms.total_counts.cpu().numpy().reshape(-1),
-        "zero_bound_count": histograms.zero_bound_counts.cpu().numpy().reshape(-1),
-        "above_bound_count": histograms.above_bound_counts.cpu().numpy().reshape(-1),
-        "max_ratio": maxima.reshape(-1),
-    }
-    data.update(
-        {
-            column: ratio_counts[..., bin_index].reshape(-1)
-            for bin_index, column in enumerate(ratio_count_columns(ratio_bins))
-        }
-    )
-    return pd.DataFrame(data)
+    with evaluating(model):
+        base, matrices = model.coefficient_matrices(dtype=torch.float64)
+        norms = torch.linalg.matrix_norm(matrices, ord=2)
+        histogram = DeviationHistogram(
+            len(matrices), magnitude_bins, ratio_bins, noise_level=noise_level, device=base.device
+        )
+        for (features,), _ in batches:
+            features = features.to(base)
+            pencils = base + torch.einsum("...i,ijk->...jk", features, matrices)
+            logits = torch.linalg.eigvalsh(pencils)[..., model.eig_idx]
+            noise = torch.as_tensor(
+                rng.uniform(-noise_level, noise_level, size=features.shape), device=base.device
+            )
+            # Avoid materializing a batch of pencils for every feature at once.
+            for i, matrix in enumerate(matrices):
+                delta = noise[:, i]
+                perturbed = pencils + delta[:, None, None] * matrix
+                change = torch.linalg.eigvalsh(perturbed)[..., model.eig_idx] - logits
+                magnitude = delta.abs()
+                histogram.update(i, change.abs(), magnitude * norms[i], magnitude)
+    return histogram.to_frame(norms)
 
 
 def run_selected(
@@ -398,19 +213,14 @@ def run_selected(
         ratio_bins=ratio_bins,
         perturbation_seed=perturbation_seed,
     ).assign(
-        protocol=PROTOCOL,
-        spectral_model=SPECTRAL_MODEL,
-        n_monotone=model.n_monotone,
-        optimizer=OPTIMIZER,
         train_pool_size=settings.corpus.train_stop,
         train_size=train_size,
-        model=config.model_spec.variant,
         dim=config.model_spec.result_dim,
         lr=config.lr,
         data_seed=config.data_seed,
         init_seed=config.init_seed,
         perturbation_seed=perturbation_seed,
-    ).loc[:, result_columns(ratio_bins)]
+    )
 
 
 def run_profile(
@@ -430,8 +240,6 @@ def run_profile(
     progress_file: TextIO | None = None,
 ) -> pd.DataFrame:
     noise_level = _noise_level(noise_level)
-    magnitude_bins = _num_bins(magnitude_bins)
-    ratio_bins = _num_bins(ratio_bins)
     runs = selected_runs(scaling_results, profile)
     corpus = prepare_corpus(
         raw_path,
@@ -478,141 +286,7 @@ def run_profile(
         progress=progress,
         progress_file=progress_file,
     )
-    if not results:
-        return pd.DataFrame(columns=result_columns(ratio_bins))
-    return pd.concat(results, ignore_index=True).loc[:, result_columns(ratio_bins)]
-
-
-def _validate_result_schema(results: pd.DataFrame, ratio_bins: int) -> None:
-    columns = result_columns(ratio_bins)
-    if list(results.columns) != columns:
-        raise ValueError("incompatible HIGGS robustness result schema")
-    if results.empty:
-        raise ValueError("HIGGS robustness results must not be empty")
-    required = [column for column in columns if column != "max_ratio"]
-    if results[required].isna().any().any():
-        raise ValueError("HIGGS robustness results contain missing values")
-
-
-def _validate_run_metadata(
-    results: pd.DataFrame,
-    profile: Profile,
-    *,
-    noise_level: float,
-    perturbation_seed: int,
-) -> None:
-    if set(results["protocol"]) != {PROTOCOL}:
-        raise ValueError(f"expected protocol={PROTOCOL!r}")
-    if set(results["spectral_model"]) != {SPECTRAL_MODEL}:
-        raise ValueError(f"expected spectral_model={SPECTRAL_MODEL!r}")
-    if set(results["n_monotone"]) != {0}:
-        raise ValueError("expected n_monotone=0")
-    if set(results["optimizer"]) != {OPTIMIZER}:
-        raise ValueError(f"expected optimizer={OPTIMIZER!r}")
-    if set(results["model"]) != {"spectral"}:
-        raise ValueError("HIGGS robustness results must contain spectral models")
-    if set(results["perturbation_seed"]) != {perturbation_seed}:
-        raise ValueError("unexpected perturbation seed")
-    if not np.allclose(results["noise_level"], noise_level, rtol=0, atol=0):
-        raise ValueError("unexpected noise level")
-
-    train_size = _final_checkpoint(profile)
-    if set(results["train_size"]) != {train_size}:
-        raise ValueError("unexpected robustness training checkpoint")
-    if results.groupby("dim")["lr"].nunique().ne(1).any():
-        raise ValueError("each matrix dimension must use one learning rate")
-
-
-def _validate_histogram_grid(
-    results: pd.DataFrame,
-    profile: Profile,
-    *,
-    noise_level: float,
-    magnitude_bins: int,
-) -> None:
-    feature_labels = set(
-        results[["feature_index", "feature_name"]]
-        .drop_duplicates()
-        .itertuples(index=False, name=None)
-    )
-    if feature_labels != set(enumerate(FEATURE_NAMES)):
-        raise ValueError("HIGGS feature labels are incomplete")
-
-    expected_histograms = {
-        (dim, data_seed, init_seed, feature_index, magnitude_bin_index)
-        for dim, (data_seed, init_seed), feature_index, magnitude_bin_index in product(
-            profile.capacity_dims,
-            profile.evaluation_seeds,
-            range(NUM_FEATURES),
-            range(magnitude_bins),
-        )
-    }
-    observed_histograms = set(
-        results[_HISTOGRAM_COLUMNS].itertuples(index=False, name=None)
-    )
-    if observed_histograms != expected_histograms:
-        raise ValueError("incomplete robustness histogram grid")
-    if results.duplicated(_HISTOGRAM_COLUMNS).any():
-        raise ValueError("duplicate robustness histogram bins")
-
-    magnitude_indices = results["magnitude_bin_index"].to_numpy(dtype=int)
-    magnitude_edges = np.linspace(0.0, noise_level, magnitude_bins + 1)
-    if not (
-        np.allclose(results["magnitude_left"], magnitude_edges[magnitude_indices])
-        and np.allclose(
-            results["magnitude_right"], magnitude_edges[magnitude_indices + 1]
-        )
-    ):
-        raise ValueError("invalid magnitude bin edges")
-
-
-def _valid_counts(values: np.ndarray) -> bool:
-    return bool(
-        np.isfinite(values).all()
-        and (values >= 0).all()
-        and np.equal(values, np.floor(values)).all()
-    )
-
-
-def _validate_histogram_values(
-    results: pd.DataFrame,
-    *,
-    ratio_bins: int,
-) -> None:
-    ratio_counts = results[ratio_count_columns(ratio_bins)].to_numpy()
-    if not _valid_counts(ratio_counts):
-        raise ValueError("invalid robustness histogram counts")
-
-    total_counts = results["total_count"].to_numpy()
-    zero_bound_counts = results["zero_bound_count"].to_numpy()
-    above_bound_counts = results["above_bound_count"].to_numpy()
-    if not all(
-        _valid_counts(counts)
-        for counts in (total_counts, zero_bound_counts, above_bound_counts)
-    ) or not (
-        ratio_counts.sum(axis=1) + zero_bound_counts + above_bound_counts
-        == total_counts
-    ).all():
-        raise ValueError("invalid robustness histogram count accounting")
-
-    feature_groups = results.groupby(_FEATURE_COLUMNS, sort=False)
-    if feature_groups["feature_matrix_norm"].nunique(dropna=False).ne(1).any():
-        raise ValueError("inconsistent feature matrix norms")
-    feature_norms = feature_groups["feature_matrix_norm"].first()
-    if not np.isfinite(feature_norms).all() or (feature_norms < 0).any():
-        raise ValueError("invalid feature matrix norms")
-    test_counts = feature_groups["total_count"].sum()
-    if (test_counts <= 0).any() or test_counts.nunique() != 1:
-        raise ValueError("inconsistent test-set counts")
-
-    defined = total_counts > zero_bound_counts
-    max_ratios = results["max_ratio"].to_numpy()
-    if (
-        not np.isfinite(max_ratios[defined]).all()
-        or (max_ratios[defined] < 0).any()
-        or not np.isnan(max_ratios[~defined]).all()
-    ):
-        raise ValueError("invalid maximum deviation ratios")
+    return pd.concat(results, ignore_index=True)
 
 
 def validate_results(
@@ -624,49 +298,73 @@ def validate_results(
     ratio_bins: int = RATIO_BINS,
     perturbation_seed: int = PERTURBATION_SEED,
 ) -> None:
-    """Validate a complete HIGGS robustness result."""
-    noise_level = _noise_level(noise_level)
-    magnitude_bins = _num_bins(magnitude_bins)
-    ratio_bins = _num_bins(ratio_bins)
-    _validate_result_schema(results, ratio_bins)
-    _validate_run_metadata(
-        results,
-        profile,
-        noise_level=noise_level,
+    """Check the run grid and conservation of test observations."""
+    expected = dict(
         perturbation_seed=perturbation_seed,
-    )
-    _validate_histogram_grid(
-        results,
-        profile,
         noise_level=noise_level,
-        magnitude_bins=magnitude_bins,
+        train_size=profile.train_sizes[-1],
     )
-    _validate_histogram_values(results, ratio_bins=ratio_bins)
+    for column, value in expected.items():
+        if not results[column].eq(value).to_numpy().all():
+            raise ValueError(f"unexpected {column}")
+    if results.drop(columns="max_ratio").isna().any().any():
+        raise ValueError("missing histogram data")
+    if results.groupby("dim").lr.nunique().ne(1).any():
+        raise ValueError("each matrix dimension must use one learning rate")
 
+    seeds = profile.evaluation_seeds
+    check_grid(
+        results,
+        "robustness histogram bins",
+        dim=profile.capacity_dims,
+        data_seed=seeds.data_seeds,
+        init_seed=seeds.init_seeds,
+        feature_index=range(NUM_FEATURES),
+        magnitude_bin_index=range(magnitude_bins),
+    )
+    if not results.feature_name.eq(results.feature_index.map(dict(enumerate(FEATURE_NAMES)))).all():
+        raise ValueError("inconsistent HIGGS feature names")
 
-def _float_label(value: float) -> str:
-    return f"{value:g}".replace(".", "p")
+    ratios = np.stack(results.ratio_counts.to_numpy())
+    if ratios.shape != (len(results), ratio_bins):
+        raise ValueError("unexpected number of ratio bins")
+    counts = np.column_stack((ratios, results.zero_bound_count, results.above_bound_count))
+    if not (np.isfinite(counts) & (counts >= 0) & (counts == np.floor(counts))).all():
+        raise ValueError("invalid robustness histogram counts")
+    if not results.total_count.eq(counts.sum(axis=1)).all():
+        raise ValueError("invalid robustness histogram count accounting")
+
+    features = results.groupby(_FEATURE_COLUMNS, sort=False)
+    norms = results.feature_matrix_norm
+    if (
+        features.feature_matrix_norm.nunique().ne(1).any()
+        or not (np.isfinite(norms) & (norms >= 0)).all()
+    ):
+        raise ValueError("invalid feature matrix norms")
+    totals = features.total_count.sum()
+    if totals.nunique() != 1 or totals.min() <= 0:
+        raise ValueError("inconsistent test-set counts")
+    defined = results.total_count > results.zero_bound_count
+    maxima = results.max_ratio
+    if (
+        not (np.isfinite(maxima[defined]) & (maxima[defined] >= 0)).all()
+        or maxima[~defined].notna().any()
+    ):
+        raise ValueError("invalid maximum deviation ratios")
 
 
 def default_result_path(
-    profile_name: str,
-    noise_level: float = NOISE_LEVEL,
+    profile_name: str, noise_level: float = NOISE_LEVEL, *, directory: Path = DEFAULT_RUNS_DIR
 ) -> Path:
-    return DEFAULT_RUNS_DIR / (
-        f"higgs_robustness_{profile_name}_noise_{_float_label(_noise_level(noise_level))}"
-        f"_{PROTOCOL}.csv.zst"
-    )
+    level = f"{_noise_level(noise_level):g}".replace(".", "p")
+    return result_path("higgs_robustness", profile_name, f"noise_{level}", directory=directory)
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--data", type=Path, required=True, help="Headerless HIGGS CSV."
-    )
-    parser.add_argument("--profile", choices=PROFILES.keys(), default="sanity")
+    parser = experiment_parser(PROFILES)
+    parser.add_argument("--data", type=Path, required=True, help="Headerless HIGGS CSV.")
     parser.add_argument("--scaling-results", type=Path, default=None)
     parser.add_argument("--cache-dir", type=Path, default=None)
-    parser.add_argument("--out", type=Path, default=None)
     parser.add_argument(
         "--noise-level",
         type=_noise_level,
@@ -674,8 +372,6 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Maximum absolute perturbation in standardized feature units.",
     )
     parser.add_argument("--chunk-size", type=int, default=250_000)
-    parser.add_argument("--workers", type=int, default=1)
-    parser.add_argument("--quiet", action="store_true")
     return parser
 
 
@@ -694,9 +390,9 @@ def main(argv: list[str] | None = None) -> None:
         progress=not args.quiet,
     )
     validate_results(results, profile, noise_level=args.noise_level)
-    write_csv(
+    write_results(
         results,
-        args.out or default_result_path(args.profile, args.noise_level),
+        args.out or default_result_path(args.profile, args.noise_level, directory=args.out_dir),
     )
 
 

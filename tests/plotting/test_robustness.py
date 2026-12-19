@@ -42,19 +42,10 @@ def _higgs_deviation_results(
             "feature_index": feature_index,
             "feature_name": feature_name,
             "magnitude_bin_index": magnitude_bin_index,
-            "magnitude_left": noise_level * magnitude_bin_index / magnitude_bins,
-            "magnitude_right": noise_level
-            * (magnitude_bin_index + 1)
-            / magnitude_bins,
+            "ratio_counts": counts,
             "total_count": int(counts.sum() + 1),
             "zero_bound_count": 1,
         }
-        row.update(
-            {
-                f"ratio_bin_{bin_index:03d}_count": int(count)
-                for bin_index, count in enumerate(counts)
-            }
-        )
         rows.append(row)
     return pd.DataFrame(rows)
 
@@ -114,29 +105,17 @@ def test_mean_higgs_deviation_shells_aggregates_disjoint_shells():
             "feature_index": 0,
             "feature_name": "lepton pT",
             "magnitude_bin_index": magnitude_bin_index,
-            "magnitude_left": magnitude_bin_index / 8,
-            "magnitude_right": (magnitude_bin_index + 1) / 8,
+            "ratio_counts": np.eye(4, dtype=int)[magnitude_bin_index],
             "total_count": 1,
             "zero_bound_count": 0,
         }
-        row.update(
-            {
-                f"ratio_bin_{bin_index:03d}_count": int(
-                    bin_index == magnitude_bin_index
-                )
-                for bin_index in range(4)
-            }
-        )
         rows.append(row)
 
-    noise_level, ratio_columns, shells = _mean_higgs_deviation_shells(
-        pd.DataFrame(rows), shell_count=2
-    )
+    noise_level, shells = _mean_higgs_deviation_shells(pd.DataFrame(rows), shell_count=2)
 
     assert noise_level == 0.5
-    assert ratio_columns == [f"ratio_bin_{index:03d}_count" for index in range(4)]
     np.testing.assert_allclose(
-        shells.sort_values("shell_index")[ratio_columns],
+        shells.sort_index(level="shell_index"),
         [[0.5, 0.5, 0, 0], [0, 0, 0.5, 0.5]],
     )
 
@@ -158,26 +137,17 @@ def test_higgs_deviation_shells_preserve_probabilities_and_cell_limits():
                     "feature_index": feature_index,
                     "feature_name": feature_name,
                     "magnitude_bin_index": magnitude_bin_index,
-                    "magnitude_left": magnitude_bin_index / 4,
-                    "magnitude_right": (magnitude_bin_index + 1) / 4,
                     "total_count": sum(counts),
                     "zero_bound_count": 0,
-                    "ratio_bin_000_count": counts[0],
-                    "ratio_bin_001_count": counts[1],
+                    "ratio_counts": counts,
                 }
             )
 
     results = pd.DataFrame(rows)
-    _, ratio_columns, shells = _mean_higgs_deviation_shells(
-        results, shell_count=2
-    )
-    probabilities = shells.set_index(["feature_name", "shell_index"])
-    np.testing.assert_allclose(
-        probabilities.loc[("sharp", 0), ratio_columns], [0.9, 0.1]
-    )
-    np.testing.assert_allclose(
-        probabilities.loc[("sharp", 1), ratio_columns], [0.5, 0.5]
-    )
+    _, shells = _mean_higgs_deviation_shells(results, shell_count=2)
+    probabilities = shells.droplevel("dim")
+    np.testing.assert_allclose(probabilities.loc[(0, 0)], [0.9, 0.1])
+    np.testing.assert_allclose(probabilities.loc[(0, 1)], [0.5, 0.5])
 
     fig = plot_higgs_deviation_shell_grid(results, shell_count=2)
     sharp_first, sharp_second, flat_first, flat_second = fig.axes
@@ -201,19 +171,14 @@ def test_mean_higgs_deviation_shells_weights_runs_equally():
                 "feature_index": 0,
                 "feature_name": "lepton pT",
                 "magnitude_bin_index": 0,
-                "magnitude_left": 0,
-                "magnitude_right": 0.5,
                 "total_count": total_count,
                 "zero_bound_count": 0,
-                "ratio_bin_000_count": counts[0],
-                "ratio_bin_001_count": counts[1],
+                "ratio_counts": counts,
             }
         )
 
-    _, ratio_columns, shells = _mean_higgs_deviation_shells(
-        pd.DataFrame(rows), shell_count=1
-    )
-    probabilities = shells.loc[0, ratio_columns].to_numpy(dtype=float)
+    _, shells = _mean_higgs_deviation_shells(pd.DataFrame(rows), shell_count=1)
+    probabilities = shells.iloc[0].to_numpy()
 
     # Mean seed probabilities are (0.4, 0.6), not pooled counts (8, 102).
     np.testing.assert_allclose(probabilities, [0.4, 0.6])
@@ -226,3 +191,11 @@ def test_mean_higgs_deviation_shells_rejects_mixed_noise_and_bad_shell_count():
         )
     with pytest.raises(ValueError, match="divisor"):
         _mean_higgs_deviation_shells(_higgs_deviation_results(), shell_count=3)
+
+
+def test_empty_shell_has_no_density_curve():
+    results = _higgs_deviation_results()
+    results.loc[results.magnitude_bin_index == 0, "zero_bound_count"] = results.total_count
+    fig = plot_higgs_deviation_shell_grid(results, shell_count=4)
+    assert not fig.axes[0].collections
+    assert np.isfinite(fig.axes[0].get_ylim()).all()

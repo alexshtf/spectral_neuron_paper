@@ -69,4 +69,4 @@ higgs-robustness:
 		--data "$(HIGGS)" --profile "$(PROFILE)" --workers "$(WORKERS)" \
 		--scaling-results "$(OUT_DIR)/higgs_scaling_$(PROFILE)_repeated_shuffle.csv" \
 		--noise-level 0.5 \
-		--out "$(OUT_DIR)/higgs_robustness_$(PROFILE)_noise_0p5_repeated_shuffle.csv.zst"
+		--out-dir "$(OUT_DIR)"

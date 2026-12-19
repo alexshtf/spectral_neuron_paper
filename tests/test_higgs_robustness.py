@@ -8,17 +8,15 @@ import pytest
 import torch
 
 from paper.experiments.higgs_robustness import (
-    _joint_histogram,
+    DeviationHistogram,
     build_arg_parser,
     default_result_path,
     deviation_histograms,
-    feature_matrices,
-    ratio_count_columns,
-    result_columns,
     run_profile,
     selected_runs,
     validate_results,
 )
+from paper.experiments.results import write_results
 from paper.experiments.higgs_scaling import (
     RESULT_SCHEMA,
     Profile,
@@ -143,13 +141,13 @@ def test_selected_runs_reject_legacy_model_results():
         selected_runs(legacy, profile)
 
 
-def test_feature_matrices_use_the_model_tril_embedding():
+def test_feature_matrices_use_the_model_embedding():
     model = SpectralNeuron(NUM_FEATURES, n_monotone=0, dim=2)
     with torch.no_grad():
         model.feature_tril.zero_()
         model.feature_tril[0] = torch.tensor([1.0, 2 * sqrt(2), 3.0])
 
-    matrices = feature_matrices(model)
+    _, matrices = model.coefficient_matrices()
 
     torch.testing.assert_close(
         matrices[0], torch.tensor([[1.0, 2.0], [2.0, 3.0]])
@@ -164,7 +162,7 @@ def test_feature_matrices_promote_before_embedding():
         with torch.no_grad():
             model.feature_tril.normal_()
 
-    matrices = feature_matrices(model, dtype=torch.float64)
+    _, matrices = model.coefficient_matrices(dtype=torch.float64)
     expected = model.embedding(model.feature_tril.to(torch.float64))
     embedded_then_promoted = model.embedding(model.feature_tril).to(torch.float64)
 
@@ -178,24 +176,19 @@ def test_joint_histogram_uses_disjoint_magnitude_bins_and_preserves_diagnostics(
     bound = torch.tensor([0.0, 1.0, 1.0, 1.0, 1.0], dtype=torch.float64)
     magnitude = torch.tensor([0.0, 0.25, 0.5, 0.75, 1.0], dtype=torch.float64)
 
-    histogram = _joint_histogram(
-        actual,
-        bound,
-        magnitude,
-        noise_level=1.0,
-        magnitude_bins=4,
-        ratio_bins=4,
-    )
+    histogram = DeviationHistogram(1, magnitude_bins=4, ratio_bins=4, noise_level=1.0)
+    histogram.update(0, actual, bound, magnitude)
+    rows = histogram.to_frame(torch.ones(1))
 
-    assert histogram.total_counts.tolist() == [1, 1, 1, 2]
-    assert histogram.ratio_counts.nonzero().tolist() == [
+    assert rows.total_count.tolist() == [1, 1, 1, 2]
+    assert np.argwhere(np.stack(rows.ratio_counts.to_numpy())).tolist() == [
         [1, 0],
         [2, 2],
         [3, 3],
     ]
-    assert histogram.zero_bound_counts.tolist() == [1, 0, 0, 0]
-    assert histogram.above_bound_counts.tolist() == [0, 0, 0, 1]
-    assert histogram.max_ratios.tolist() == [-torch.inf, 0.0, 0.5, 2.0]
+    assert rows.zero_bound_count.tolist() == [1, 0, 0, 0]
+    assert rows.above_bound_count.tolist() == [0, 0, 0, 1]
+    np.testing.assert_equal(rows.max_ratio.to_numpy(), [np.nan, 0.0, 0.5, 2.0])
 
 
 def test_dim_one_reference_has_one_unit_ratio_per_row_and_restores_model():
@@ -217,11 +210,11 @@ def test_dim_one_reference_has_one_unit_ratio_per_row_and_restores_model():
     )
 
     first = results.loc[results["feature_index"] == 0]
-    assert first["ratio_bin_099_count"].sum() == 3
+    assert np.stack(first.ratio_counts.to_numpy())[:, -1].sum() == 3
     assert first["above_bound_count"].sum() == 0
     assert first["max_ratio"].max() == pytest.approx(1.0)
     zero = results.loc[results["feature_index"] == 1]
-    assert zero[ratio_count_columns()].to_numpy().sum() == 0
+    assert np.stack(zero.ratio_counts.to_numpy()).sum() == 0
     assert zero["zero_bound_count"].sum() == 3
     assert zero["max_ratio"].isna().all()
     assert results.groupby("feature_index")["total_count"].sum().eq(3).all()
@@ -252,8 +245,8 @@ def test_uniform_perturbations_use_both_signs():
         -1, 1, size=features.shape
     )[:, 0]
     feature = results.loc[results["feature_index"] == 0].iloc[0]
-    assert feature["ratio_bin_000_count"] == np.count_nonzero(perturbations < 0)
-    assert feature["ratio_bin_001_count"] == np.count_nonzero(perturbations > 0)
+    assert feature.ratio_counts[0] == np.count_nonzero(perturbations < 0)
+    assert feature.ratio_counts[1] == np.count_nonzero(perturbations > 0)
 
 
 def test_histograms_do_not_depend_on_test_batch_partition():
@@ -295,7 +288,6 @@ def test_matrix_perturbations_match_model_and_satisfy_weyl_bound():
         perturbation = torch.empty(9, dtype=torch.float64).uniform_(-0.5, 0.5)
 
     feature_index = 7
-    matrices = feature_matrices(model)
     base, matrices = model.coefficient_matrices()
     base_matrices = base + torch.einsum("...i,ijk->...jk", features, matrices)
     perturbed_matrices = (
@@ -344,10 +336,7 @@ def test_tiny_profile_runs_end_to_end_and_validates(tiny_run):
         magnitude_bins=4,
         ratio_bins=5,
     )
-    assert list(results.columns) == result_columns(5)
-    assert len(results) == (
-        len(profile.capacity_dims) * len(profile.evaluation_seeds) * 28 * 4
-    )
+    assert len(results) == (len(profile.capacity_dims) * len(profile.evaluation_seeds) * 28 * 4)
     totals = results.groupby(
         ["dim", "data_seed", "init_seed", "feature_index"]
     )["total_count"].sum()
@@ -367,7 +356,7 @@ def test_result_validation_rejects_missing_bins_and_bad_accounting(tiny_run):
         )
 
     invalid = results.copy()
-    invalid.loc[0, "ratio_bin_000_count"] += 1
+    invalid.loc[0, "total_count"] += 1
     with pytest.raises(ValueError, match="accounting"):
         validate_results(
             invalid,
@@ -378,43 +367,23 @@ def test_result_validation_rejects_missing_bins_and_bad_accounting(tiny_run):
         )
 
 
-def test_result_validation_rejects_a_truncated_model_run(tiny_run):
+def test_result_validation_rejects_unequal_test_totals(tiny_run):
     profile, results = tiny_run
-    truncated = results.copy()
-    run = (
-        (truncated["dim"] == profile.capacity_dims[0])
-        & (truncated["data_seed"] == profile.evaluation_seeds.data_seeds[0])
-        & (truncated["init_seed"] == profile.evaluation_seeds.init_seeds[0])
-    )
-    count_columns = ratio_count_columns(5) + [
-        "zero_bound_count",
-        "above_bound_count",
-    ]
-    for feature_index in range(NUM_FEATURES):
-        row = truncated.index[
-            run
-            & (truncated["feature_index"] == feature_index)
-            & (truncated["total_count"] > 0)
-        ][0]
-        count_column = next(
-            column for column in count_columns if truncated.at[row, column] > 0
-        )
-        truncated.at[row, count_column] -= 1
-        truncated.at[row, "total_count"] -= 1
-        if (
-            truncated.at[row, "total_count"]
-            == truncated.at[row, "zero_bound_count"]
-        ):
-            truncated.at[row, "max_ratio"] = np.nan
-
+    doubled = results.copy()
+    run = doubled.dim == profile.capacity_dims[0]
+    for column in ("ratio_counts", "zero_bound_count", "above_bound_count", "total_count"):
+        doubled.loc[run, column] *= 2
     with pytest.raises(ValueError, match="test-set counts"):
-        validate_results(
-            truncated,
-            profile,
-            noise_level=0.5,
-            magnitude_bins=4,
-            ratio_bins=5,
-        )
+        validate_results(doubled, profile, magnitude_bins=4, ratio_bins=5)
+
+
+def test_histograms_round_trip_through_parquet(tiny_run, tmp_path):
+    profile, results = tiny_run
+    path = tmp_path / "histograms.parquet"
+    write_results(results, path)
+    restored = pd.read_parquet(path)
+    validate_results(restored, profile, magnitude_bins=4, ratio_bins=5)
+    pd.testing.assert_frame_equal(restored, results, check_exact=True)
 
 
 def test_result_validation_accepts_the_requested_perturbation_seed(tiny_run):
@@ -437,6 +406,4 @@ def test_cli_and_default_path_include_the_noise_level():
     )
 
     assert args.noise_level == 0.25
-    assert default_result_path("full", 0.25).name == (
-        "higgs_robustness_full_noise_0p25_repeated_shuffle.csv.zst"
-    )
+    assert default_result_path("full", 0.25).name == ("higgs_robustness_full_noise_0p25.parquet")
