@@ -21,6 +21,7 @@ from .higgs import (
     plot_higgs_models_by_dimension,
     plot_higgs_spectral_dimensions,
 )
+from .pencil import plot_eigenvalues
 from .robustness import plot_higgs_deviation_shell_grid
 from .sample_efficiency import paired_scores, plot_differences, plot_scores
 from .synthetic import (
@@ -36,6 +37,7 @@ __all__ = [
     "plot_criteo_spectral_comparison",
     "plot_criteo_spectral_dimensions",
     "plot_differences",
+    "plot_eigenvalues",
     "plot_general_scaling",
     "plot_higgs_deviation_shell_grid",
     "plot_higgs_models_by_dimension",
