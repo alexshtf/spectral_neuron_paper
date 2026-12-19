@@ -4,7 +4,7 @@ We check the match against the instantiated models and compare summaries
 from individual runs with those from the complete experiment.
 """
 
-from pathlib import Path
+from functools import partial
 
 import numpy as np
 import pandas as pd
@@ -28,6 +28,17 @@ from paper.models import (
     mlp_parameter_count,
     spectral_parameter_count,
 )
+from tests.datasets.samples import higgs_sample
+
+PROFILE = Profile(
+    train_sizes=(8, 16),
+    dims=(3,),
+    lrs=(1e-2, 1e-1),
+    tuning_seeds=SeedGrid(),
+    evaluation_seeds=SeedGrid(data_seeds=range(1, 2), init_seeds=range(1, 2)),
+    batch_size=8,
+)
+
 
 # Model widths, parameters and predictions
 
@@ -100,79 +111,42 @@ def test_dense_higgs_models_preserve_batch_dimensions(spec):
 
 
 def test_tiny_profile_runs_all_model_families(complete_raw):
-    raw = complete_raw
-
-    assert set(raw["model"]) == set(VARIANTS)
-    assert set(raw["train_pool_size"]) == {16}
+    assert set(complete_raw.model) == set(VARIANTS)
+    assert set(complete_raw.train_pool_size) == {16}
 
 
 def test_variant_summary_matches_the_complete_experiment(complete_raw):
-    summary = summarize_results(complete_raw, _tiny_profile())
+    summary = summarize_results(complete_raw, PROFILE)
     linear = complete_raw.loc[complete_raw.model == "linear"]
-    shard = summarize_results(linear, _tiny_profile(), variant="linear")
+    shard = summarize_results(linear, PROFILE, variant="linear")
     expected = summary.loc[summary.model == "linear"].reset_index(drop=True)
     pd.testing.assert_frame_equal(shard, expected)
 
 
-def test_parallel_profile_matches_serial_results(tmp_path):
-    raw_path = tmp_path / "HIGGS.csv"
-    cache_dir = tmp_path / "cache"
-    _write_tiny_higgs(raw_path, 32)
-    kwargs = {
-        "raw_path": raw_path,
-        "cache_dir": cache_dir,
-        "layout": HiggsLayout(rows=32, train_stop=16, val_stop=24),
-        "chunk_size": 7,
-    }
-
-    serial = run_profile(_tiny_profile(), workers=1, **kwargs)
-    parallel = run_profile(_tiny_profile(), workers=2, **kwargs)
-
-    sort_by = [
-        "phase",
-        "model",
-        "dim",
-        "lr",
-        "data_seed",
-        "init_seed",
-        "train_size",
-    ]
-    serial = serial.sort_values(sort_by).reset_index(drop=True)
-    parallel = parallel.sort_values(sort_by).reset_index(drop=True)
-    pd.testing.assert_frame_equal(serial, parallel, check_exact=False, rtol=1e-6)
+def test_parallel_profile_matches_serial_results(run_higgs, complete_raw):
+    parallel = run_higgs(workers=2)
+    pd.testing.assert_frame_equal(complete_raw, parallel, check_exact=False, rtol=1e-6)
 
 
 # Small HIGGS experiment
 
 
 @pytest.fixture(scope="module")
-def complete_raw(tmp_path_factory):
-    directory = tmp_path_factory.mktemp("complete-higgs-run")
-    raw_path = directory / "HIGGS.csv"
-    _write_tiny_higgs(raw_path, 32)
-    return run_profile(
-        _tiny_profile(),
-        raw_path=raw_path,
+def complete_raw(run_higgs):
+    return run_higgs()
+
+
+@pytest.fixture(scope="module")
+def run_higgs(tmp_path_factory):
+    directory = tmp_path_factory.mktemp("higgs")
+    path = directory / "HIGGS.csv"
+    layout = HiggsLayout(rows=32, train_stop=16, val_stop=24)
+    np.savetxt(path, higgs_sample(layout.rows), delimiter=",")
+    return partial(
+        run_profile,
+        PROFILE,
+        raw_path=path,
         cache_dir=directory / "cache",
-        layout=HiggsLayout(rows=32, train_stop=16, val_stop=24),
+        layout=layout,
         chunk_size=7,
     )
-
-
-def _tiny_profile() -> Profile:
-    return Profile(
-        train_sizes=(8, 16),
-        dims=(3,),
-        lrs=(1e-2, 1e-1),
-        tuning_seeds=SeedGrid(),
-        evaluation_seeds=SeedGrid(data_seeds=range(1, 2), init_seeds=range(1, 2)),
-        batch_size=8,
-    )
-
-
-def _write_tiny_higgs(path: Path, rows: int) -> None:
-    row = np.arange(rows, dtype=np.float32)[:, None]
-    field = np.arange(NUM_FEATURES, dtype=np.float32)[None, :]
-    features = ((row * (field + 1)) % 17 - 8) / 4
-    labels = (np.arange(rows) % 2).astype(np.float32)[:, None]
-    np.savetxt(path, np.concatenate((labels, features), axis=1), delimiter=",")

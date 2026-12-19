@@ -4,9 +4,6 @@ The tests compare both encodings before and after saving them to disk,
 where each field has its own numbering scheme for feature IDs.
 """
 
-from compression import zstd
-from pathlib import Path
-
 import numpy as np
 import pytest
 
@@ -23,7 +20,7 @@ from paper.datasets.criteo import (
     prepare_encoded_data,
 )
 from paper.datasets.criteo.preprocessing import _bucket_numeric
-from tests.datasets.criteo_sample import write_tiny_criteo
+from tests.datasets.samples import compress_zstd, write_tiny_criteo
 
 # Field encodings with hand-built vocabularies
 
@@ -103,7 +100,7 @@ def test_prepare_corpus_streams_zstd_source(tmp_path):
         fields[1 + NUM_NUMERIC_FIELDS] = value
         lines[i] = "\t".join(fields)
     raw_path.write_text("\n".join(lines) + "\n")
-    compressed_path = _compress_zstd(raw_path)
+    compressed_path = compress_zstd(raw_path)
 
     corpus = prepare_corpus(compressed_path, tmp_path / "cache", chunk_size=5)
 
@@ -115,13 +112,6 @@ def test_prepare_corpus_streams_zstd_source(tmp_path):
     np.testing.assert_array_equal(corpus.categoricals()[:4, 0], [0, 1, 1, 0xABCDEF01])
     np.testing.assert_array_equal(corpus.numerics()[:2, 2], [MISSING_NUMERIC, 3])
     assert not raw_path.exists()
-
-
-def _compress_zstd(path: Path) -> Path:
-    compressed = path.with_name(f"{path.name}.zstd")
-    compressed.write_bytes(zstd.compress(path.read_bytes(), level=3))
-    path.unlink()
-    return compressed
 
 
 def test_bucket_field_missing_throughout_the_fit_sample(tmp_path):

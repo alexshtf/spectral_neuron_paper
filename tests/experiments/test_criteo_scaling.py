@@ -4,6 +4,9 @@ Its summary should be the same in either case. Running one classifier
 should require only the encoding it uses.
 """
 
+from dataclasses import replace
+from functools import partial
+
 import pandas as pd
 import pytest
 import torch
@@ -13,20 +16,25 @@ from paper.experiments import SeedGrid
 from paper.experiments.criteo_scaling import (
     CriteoModelSpec,
     Profile,
-    build_arg_parser,
+    main,
     run_profile,
     summarize_results,
 )
 from paper.models import SparseSpectralNeuron
-from tests.datasets.criteo_sample import write_tiny_criteo
+from tests.datasets.samples import write_tiny_criteo
 
-# Command-line and model choices
+PROFILE = Profile(
+    train_sizes=(16, 32),
+    dims=(3,),
+    lrs=(1e-3, 1e-2),
+    tuning_seeds=SeedGrid(),
+    evaluation_seeds=SeedGrid(),
+    batch_size=16,
+    min_count=2,
+)
 
 
-def test_cli_accepts_append_mode():
-    args = build_arg_parser().parse_args(["--data", "train.txt", "--write-mode", "append"])
-
-    assert args.write_mode == "append"
+# Sparse model gradients
 
 
 @pytest.mark.parametrize("variant", ["spectral-bucketed", "spectral-continuous"])
@@ -39,68 +47,43 @@ def test_spectral_variants_have_sparse_gradients(variant):
     assert model.feature_tril.weight.grad.is_sparse
 
 
-# Single-family training
+# Individual variants and their output files
 
 
-def test_variant_run_uses_only_its_preprocessor(tmp_path):
-    raw_path = tmp_path / "train.txt"
-    cache_dir = tmp_path / "cache"
-    write_tiny_criteo(raw_path)
+def test_profile_evaluates_only_the_requested_train_sizes(run_criteo):
+    profile = replace(PROFILE, train_sizes=(16, 161), lrs=(1e-3,))
+    raw = run_criteo(profile, variant="linear-bucketed")
 
-    raw = run_profile(
-        _tiny_profile(),
-        raw_path=raw_path,
-        cache_dir=cache_dir,
-        variant="linear-continuous",
-    )
+    assert raw.train_pool_size.unique().item() == 80
+    assert set(raw.train_size) == {16, 161}
+    assert raw.groupby("phase").train_size.nunique().eq(2).all()
 
-    assert set(raw["model"]) == {"linear-continuous"}
-    [preprocessor] = cache_dir.glob("*/*.pkl.zstd")
+
+def test_cli_prepares_only_the_requested_encoding_and_appends_the_next_variant(
+    criteo_path, tmp_path
+):
+    cache = tmp_path / "cache"
+    output = tmp_path / "results.parquet"
+    args = ["--data", str(criteo_path), "--cache-dir", str(cache), "--out", str(output), "--quiet"]
+
+    main([*args, "--variant", "linear-continuous"])
+    first = pd.read_parquet(output)
+    assert set(first.model) == {"linear-continuous"}
+    [preprocessor] = cache.glob("*/*.pkl.zstd")
     assert load_preprocessor(preprocessor).kind == "hybrid"
     assert (preprocessor.parent / "encoded").is_dir()
 
-
-def test_profile_evaluates_only_its_requested_train_sizes(tmp_path):
-    raw_path = tmp_path / "train.txt"
-    cache_dir = tmp_path / "cache"
-    write_tiny_criteo(raw_path)
-    profile = Profile(
-        train_sizes=(16, 161),
-        dims=(3,),
-        lrs=(1e-3,),
-        tuning_seeds=SeedGrid(),
-        evaluation_seeds=SeedGrid(),
-        batch_size=16,
-        min_count=2,
-    )
-
-    raw = run_profile(
-        profile,
-        raw_path=raw_path,
-        cache_dir=cache_dir,
-        variant="linear-bucketed",
-    )
-
-    assert raw["train_pool_size"].unique().item() == 80
-    assert set(raw["train_size"]) == {16, 161}
-    assert raw.groupby("phase")["train_size"].nunique().eq(2).all()
+    main([*args, "--variant", "linear-bucketed", "--write-mode", "append"])
+    combined = pd.read_parquet(output)
+    pd.testing.assert_frame_equal(combined.iloc[: len(first)], first, check_exact=True)
+    assert set(combined.iloc[len(first) :].model) == {"linear-bucketed"}
 
 
-# All families and agreement across execution modes
+# Complete comparisons
 
 
-def test_tiny_profile_runs_end_to_end(tmp_path, capsys):
-    raw_path = tmp_path / "train.txt"
-    cache_dir = tmp_path / "cache"
-    write_tiny_criteo(raw_path)
-
-    raw = run_profile(
-        _tiny_profile(),
-        raw_path=raw_path,
-        cache_dir=cache_dir,
-        chunk_size=23,
-        progress=True,
-    )
+def test_tiny_profile_runs_end_to_end(run_criteo, capsys):
+    raw = run_criteo(PROFILE, progress=True)
 
     assert set(raw["model"]) == {
         "linear-bucketed",
@@ -120,47 +103,28 @@ def test_tiny_profile_runs_end_to_end(tmp_path, capsys):
     assert "test=" in printed
 
 
-def test_variant_summary_matches_the_complete_experiment(complete_raw):
-    summary = summarize_results(complete_raw, _tiny_profile())
+def test_variant_summary_matches_the_complete_experiment(run_criteo):
+    complete_raw = run_criteo(PROFILE)
+    summary = summarize_results(complete_raw, PROFILE)
     linear = complete_raw.loc[complete_raw.model == "linear-bucketed"]
-    shard = summarize_results(linear, _tiny_profile(), variant="linear-bucketed")
+    shard = summarize_results(linear, PROFILE, variant="linear-bucketed")
     expected = summary.loc[summary.model == "linear-bucketed"].reset_index(drop=True)
     pd.testing.assert_frame_equal(shard, expected)
 
 
-def test_parallel_profile_matches_serial_results(tmp_path):
-    raw_path = tmp_path / "train.txt"
-    cache_dir = tmp_path / "cache"
-    write_tiny_criteo(raw_path)
-
-    serial = run_profile(_tiny_profile(), raw_path=raw_path, cache_dir=cache_dir, workers=1)
-    parallel = run_profile(_tiny_profile(), raw_path=raw_path, cache_dir=cache_dir, workers=2)
-
+def test_parallel_profile_matches_serial_results(run_criteo):
+    serial = run_criteo(PROFILE, workers=1)
+    parallel = run_criteo(PROFILE, workers=2)
     pd.testing.assert_frame_equal(serial, parallel)
 
 
-# Small Criteo experiment
+@pytest.fixture
+def run_criteo(criteo_path, tmp_path):
+    return partial(run_profile, raw_path=criteo_path, cache_dir=tmp_path / "cache", chunk_size=23)
 
 
-@pytest.fixture(scope="module")
-def complete_raw(tmp_path_factory):
-    directory = tmp_path_factory.mktemp("complete-criteo-run")
-    raw_path = directory / "train.txt"
-    write_tiny_criteo(raw_path)
-    return run_profile(
-        _tiny_profile(),
-        raw_path=raw_path,
-        cache_dir=directory / "cache",
-    )
-
-
-def _tiny_profile() -> Profile:
-    return Profile(
-        train_sizes=(16, 32),
-        dims=(3,),
-        lrs=(1e-3, 1e-2),
-        tuning_seeds=SeedGrid(),
-        evaluation_seeds=SeedGrid(),
-        batch_size=16,
-        min_count=2,
-    )
+@pytest.fixture
+def criteo_path(tmp_path):
+    path = tmp_path / "train.txt"
+    write_tiny_criteo(path)
+    return path

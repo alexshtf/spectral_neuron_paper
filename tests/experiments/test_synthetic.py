@@ -26,12 +26,25 @@ _EXPECTED_FIT_PAIRS = {
     ("monotone", "triangular-gram"),
 }
 
+PROFILE = Profile(
+    input_dim=1,
+    val_size=16,
+    test_size=16,
+    complexities=(3,),
+    target_seeds=range(1),
+    init_seeds=range(1),
+    dims=(3,),
+    lrs=(1e-2,),
+    train_sizes=(4, 8),
+    batch_size=4,
+)
+
 
 # Run grid and validation decisions
 
 
-def test_run_grid_declares_the_scientific_fit_pairs():
-    runs = _tiny_profile().runs()
+def test_each_monotone_target_gets_both_models():
+    runs = PROFILE.runs()
 
     assert {(run.target_kind, run.model) for run in runs} == _EXPECTED_FIT_PAIRS
     assert len(runs) == 3
@@ -118,7 +131,7 @@ def _row(
     }
 
 
-# A single training trajectory
+# Training and scoring a single model
 
 
 def test_monotone_model_trains_with_finite_gradients_and_metrics():
@@ -159,7 +172,7 @@ def test_monotone_model_trains_with_finite_gradients_and_metrics():
 
 
 def test_profile_reports_progress(capsys):
-    _run_tiny_profile(progress=True)
+    univariate.run_profile(PROFILE, progress=True)
 
     output = capsys.readouterr().err
     assert "3/3" in output
@@ -167,15 +180,15 @@ def test_profile_reports_progress(capsys):
 
 
 def test_validation_rejects_an_incomplete_profile():
-    raw = _run_tiny_profile()
+    raw = univariate.run_profile(PROFILE)
 
     with pytest.raises(ValueError, match="checkpoint grids"):
-        validate_raw(raw.iloc[:-1], _tiny_profile())
+        validate_raw(raw.iloc[:-1], PROFILE)
 
 
 def test_summary_orders_each_curve_by_training_budget():
-    raw = _run_tiny_profile().sample(frac=1, random_state=0)
-    summary = summarize_results(raw, _tiny_profile())
+    raw = univariate.run_profile(PROFILE).sample(frac=1, random_state=0)
+    summary = summarize_results(raw, PROFILE)
     curves = summary.groupby(["target_kind", "model"]).train_size.agg(list)
     assert curves.to_dict() == {pair: [4, 8] for pair in _EXPECTED_FIT_PAIRS}
 
@@ -196,7 +209,7 @@ def test_cli_profiles_construct_expected_models_and_produce_valid_logs(
         return model
 
     monkeypatch.setattr(synthetic, "SpectralNeuron", record)
-    profile = replace(_tiny_profile(), input_dim=experiment.PROFILES["sanity"].input_dim)
+    profile = replace(PROFILE, input_dim=experiment.PROFILES["sanity"].input_dim)
     monkeypatch.setattr(experiment, "PROFILES", {"tiny": profile})
     output = tmp_path / "results.parquet"
     experiment.main(["--profile", "tiny", "--quiet", "--out", str(output)])
@@ -209,33 +222,7 @@ def test_cli_profiles_construct_expected_models_and_produce_valid_logs(
 
 
 def test_parallel_profile_matches_serial_results():
-    serial = _run_tiny_profile()
-    parallel = _run_tiny_profile(workers=2)
+    serial = univariate.run_profile(PROFILE)
+    parallel = univariate.run_profile(PROFILE, workers=2)
 
     pd.testing.assert_frame_equal(serial, parallel)
-
-
-# Shared small profile
-
-
-def _run_tiny_profile(
-    *,
-    workers: int = 1,
-    progress: bool = False,
-) -> pd.DataFrame:
-    return univariate.run_profile(_tiny_profile(), workers=workers, progress=progress)
-
-
-def _tiny_profile() -> Profile:
-    return Profile(
-        input_dim=1,
-        val_size=16,
-        test_size=16,
-        complexities=(3,),
-        target_seeds=range(1),
-        init_seeds=range(1),
-        dims=(3,),
-        lrs=(1e-2,),
-        train_sizes=(4, 8),
-        batch_size=4,
-    )

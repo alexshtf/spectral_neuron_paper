@@ -6,7 +6,6 @@ between validation and testing.
 """
 
 import pickle
-from compression import zstd
 from pathlib import Path
 
 import numpy as np
@@ -22,6 +21,7 @@ from paper.datasets.higgs import (
     prepare_corpus,
 )
 from paper.datasets.higgs.corpus import FEATURES_FILE
+from tests.datasets.samples import compress_zstd, higgs_sample
 
 TINY_LAYOUT = HiggsLayout(rows=12, train_stop=8, val_stop=10)
 
@@ -61,7 +61,7 @@ def test_prepare_corpus_preserves_data_and_training_statistics(tmp_path):
 
 
 def test_zero_training_variance_uses_unit_scale(tmp_path):
-    values = _tiny_data()
+    values = higgs_sample()
     values[: TINY_LAYOUT.train_stop, 1] = 7.0
     *_, corpus, _ = _prepare(tmp_path, values)
 
@@ -70,7 +70,7 @@ def test_zero_training_variance_uses_unit_scale(tmp_path):
 
 
 def test_statistics_ignore_validation_and_test_rows(tmp_path):
-    first = _tiny_data()
+    first = higgs_sample()
     second = first.copy()
     second[TINY_LAYOUT.train_stop :, 1:] += 10_000
     first_path = tmp_path / "first"
@@ -97,7 +97,7 @@ def test_statistics_ignore_validation_and_test_rows(tmp_path):
     ],
 )
 def test_prepare_rejects_wrong_shapes_without_publishing_cache(tmp_path, rows, columns, message):
-    values = _tiny_data(rows)[:, :columns]
+    values = higgs_sample(rows)[:, :columns]
     _assert_rejected(tmp_path, values, message)
 
 
@@ -106,7 +106,7 @@ def test_prepare_rejects_wrong_shapes_without_publishing_cache(tmp_path, rows, c
     [(0, 2.0, "binary"), (1, np.nan, "finite")],
 )
 def test_prepare_rejects_invalid_values_without_publishing_cache(tmp_path, column, value, message):
-    values = _tiny_data()
+    values = higgs_sample()
     values[4, column] = value
     _assert_rejected(tmp_path, values, message)
 
@@ -128,9 +128,9 @@ def _assert_rejected(tmp_path, values, message):
 
 def test_prepare_corpus_streams_zstd_source(tmp_path):
     raw_path = tmp_path / "HIGGS.csv"
-    values = _tiny_data()
+    values = higgs_sample()
     _write_csv(raw_path, values)
-    compressed_path = _compress_zstd(raw_path)
+    compressed_path = compress_zstd(raw_path)
 
     corpus = prepare_corpus(
         compressed_path,
@@ -142,13 +142,6 @@ def test_prepare_corpus_streams_zstd_source(tmp_path):
     np.testing.assert_array_equal(corpus.features(), values[:, 1:])
     np.testing.assert_array_equal(corpus.labels(), values[:, 0])
     assert not raw_path.exists()
-
-
-def _compress_zstd(path: Path) -> Path:
-    compressed = path.with_name(f"{path.name}.zstd")
-    compressed.write_bytes(zstd.compress(path.read_bytes(), level=3))
-    path.unlink()
-    return compressed
 
 
 def test_prepare_corpus_reuses_a_valid_cache_and_reports_progress(tmp_path, capsys):
@@ -249,7 +242,7 @@ def test_task_drops_open_memmaps_when_pickled(tmp_path):
 def _prepare(tmp_path: Path, values: np.ndarray | None = None):
     raw_path = tmp_path / "HIGGS.csv"
     cache_dir = tmp_path / "cache"
-    values = _tiny_data() if values is None else values
+    values = higgs_sample() if values is None else values
     _write_csv(raw_path, values)
     corpus = prepare_corpus(
         raw_path,
@@ -262,12 +255,3 @@ def _prepare(tmp_path: Path, values: np.ndarray | None = None):
 
 def _write_csv(path: Path, values: np.ndarray) -> None:
     np.savetxt(path, values, delimiter=",", fmt="%.9g")
-
-
-def _tiny_data(rows: int = TINY_LAYOUT.rows) -> np.ndarray:
-    """Give each row a distinct first feature so we can recover the original row order."""
-    row = np.arange(rows, dtype=np.float32)[:, None]
-    field = np.arange(NUM_FEATURES, dtype=np.float32)[None, :]
-    features = row * 2.0 + field / 10.0
-    labels = (np.arange(rows) % 3 == 0).astype(np.float32)
-    return np.column_stack((labels, features))

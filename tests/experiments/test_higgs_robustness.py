@@ -8,7 +8,6 @@ evaluation and check that every test event is counted.
 from dataclasses import replace
 from itertools import product
 from math import sqrt
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -25,11 +24,21 @@ from paper.experiments.higgs_robustness import (
     selected_runs,
     validate_results,
 )
-from paper.experiments.scaling import RAW_COLUMNS, Profile
+from paper.experiments.scaling import Profile
 from paper.models import SpectralNeuron
+from tests.datasets.samples import higgs_sample
 
 TINY_LAYOUT = HiggsLayout(rows=16, train_stop=8, val_stop=12)
 PERTURBATIONS = Perturbations(magnitude_bins=4, ratio_bins=5)
+
+PROFILE = Profile(
+    train_sizes=(4, 8),
+    dims=(1, 2),
+    lrs=(1e-2, 1e-1),
+    tuning_seeds=SeedGrid(init_seeds=range(2)),
+    evaluation_seeds=SeedGrid(data_seeds=range(1, 3), init_seeds=range(2, 4)),
+    batch_size=4,
+)
 
 
 # Reconstruct the coefficient used in the bound
@@ -185,111 +194,90 @@ def test_cli_and_default_path_include_the_noise_level():
 
 
 def test_selected_runs_use_final_validation_lrs_and_evaluation_seed_grid():
-    profile = _profile()
-    runs = selected_runs(_scaling_results(profile), profile)
+    runs = selected_runs(_scaling_results(), PROFILE)
 
-    assert len(runs) == len(profile.dims) * len(profile.evaluation_seeds)
+    assert len(runs) == len(PROFILE.dims) * len(PROFILE.evaluation_seeds)
     assert {run.train_sizes for run in runs} == {(8,)}
     assert {(run.dim, run.lr) for run in runs} == {(1, 1e-1), (2, 1e-2)}
-    assert {(run.data_seed, run.init_seed) for run in runs} == set(profile.evaluation_seeds)
+    assert {(run.data_seed, run.init_seed) for run in runs} == set(PROFILE.evaluation_seeds)
     assert all(run.model == "spectral" for run in runs)
 
 
 def test_selected_runs_reject_a_rate_inconsistent_with_tuning():
-    profile = _profile()
-    results = _scaling_results(profile)
+    results = _scaling_results()
     results.loc[results.phase == "evaluation", "lr"] = 0.1
     with pytest.raises(ValueError, match="selected learning rate"):
-        selected_runs(results, profile)
+        selected_runs(results, PROFILE)
 
 
 # Full replay and checks on the saved histogram table
 
 
-def test_tiny_profile_runs_end_to_end_and_validates(tiny_run):
-    profile, results = tiny_run
-
-    validate_results(results, profile, PERTURBATIONS)
-    models = len(profile.dims) * len(profile.evaluation_seeds)
-    assert len(results) == models * NUM_FEATURES * PERTURBATIONS.magnitude_bins
-    totals = results.groupby(["dim", "data_seed", "init_seed", "feature_index"])[
+def test_replay_counts_each_event_once_per_model_and_feature(histograms):
+    validate_results(histograms, PROFILE, PERTURBATIONS)
+    models = len(PROFILE.dims) * len(PROFILE.evaluation_seeds)
+    assert len(histograms) == models * NUM_FEATURES * PERTURBATIONS.magnitude_bins
+    totals = histograms.groupby(["dim", "data_seed", "init_seed", "feature_index"])[
         "total_count"
     ].sum()
     assert set(totals) == {TINY_LAYOUT.rows - TINY_LAYOUT.val_stop}
-    assert set(results["feature_name"]) == set(FEATURE_NAMES)
+    assert set(histograms["feature_name"]) == set(FEATURE_NAMES)
 
 
-def test_result_validation_accepts_the_requested_perturbation_seed(tiny_run):
-    profile, results = tiny_run
-    results = results.assign(perturbation_seed=17)
+def test_result_validation_accepts_the_requested_perturbation_seed(histograms):
+    changed = histograms.assign(perturbation_seed=17)
 
-    validate_results(results, profile, replace(PERTURBATIONS, seed=17))
+    validate_results(changed, PROFILE, replace(PERTURBATIONS, seed=17))
 
 
-def test_result_validation_rejects_missing_bins_and_bad_accounting(tiny_run):
-    profile, results = tiny_run
+def test_result_validation_rejects_missing_bins_and_bad_accounting(histograms):
     with pytest.raises(ValueError, match="histogram|bins"):
-        validate_results(results.iloc[1:], profile, PERTURBATIONS)
+        validate_results(histograms.iloc[1:], PROFILE, PERTURBATIONS)
 
-    invalid = results.copy()
+    invalid = histograms.copy()
     invalid.loc[0, "total_count"] += 1
     with pytest.raises(ValueError, match="accounting"):
-        validate_results(invalid, profile, PERTURBATIONS)
+        validate_results(invalid, PROFILE, PERTURBATIONS)
 
 
-def test_result_validation_rejects_unequal_test_totals(tiny_run):
-    profile, results = tiny_run
-    doubled = results.copy()
-    run = doubled.dim == profile.dims[0]
+def test_result_validation_rejects_unequal_test_totals(histograms):
+    doubled = histograms.copy()
+    run = doubled.dim == PROFILE.dims[0]
     for column in ("ratio_counts", "zero_bound_count", "above_bound_count", "total_count"):
         doubled.loc[run, column] *= 2
     with pytest.raises(ValueError, match="test-set counts"):
-        validate_results(doubled, profile, PERTURBATIONS)
+        validate_results(doubled, PROFILE, PERTURBATIONS)
 
 
-def test_histograms_round_trip_through_parquet(tiny_run, tmp_path):
-    profile, results = tiny_run
+def test_histograms_round_trip_through_parquet(histograms, tmp_path):
     path = tmp_path / "histograms.parquet"
-    write_results(results, path)
+    write_results(histograms, path)
     restored = pd.read_parquet(path)
-    validate_results(restored, profile, PERTURBATIONS)
-    pd.testing.assert_frame_equal(restored, results, check_exact=True)
+    validate_results(restored, PROFILE, PERTURBATIONS)
+    pd.testing.assert_frame_equal(restored, histograms, check_exact=True)
 
 
 # Small HIGGS experiment with known winning rates
 
 
 @pytest.fixture(scope="module")
-def tiny_run(tmp_path_factory):
+def histograms(tmp_path_factory):
     """Retrain the models once and share their histograms among the validation tests."""
     directory = tmp_path_factory.mktemp("higgs-robustness")
     raw_path = directory / "HIGGS.csv"
-    _write_tiny_higgs(raw_path)
-    profile = _profile()
-    results = run_profile(
-        profile,
-        _scaling_results(profile),
+    np.savetxt(raw_path, higgs_sample(TINY_LAYOUT.rows), delimiter=",")
+    return run_profile(
+        PROFILE,
+        _scaling_results(),
         raw_path=raw_path,
         cache_dir=directory / "cache",
         layout=TINY_LAYOUT,
         chunk_size=3,
         perturbations=PERTURBATIONS,
     )
-    return profile, results
 
 
-def _profile() -> Profile:
-    return Profile(
-        train_sizes=(4, 8),
-        dims=(1, 2),
-        lrs=(1e-2, 1e-1),
-        tuning_seeds=SeedGrid(init_seeds=range(2)),
-        evaluation_seeds=SeedGrid(data_seeds=range(1, 3), init_seeds=range(2, 4)),
-        batch_size=4,
-    )
-
-
-def _scaling_results(profile: Profile) -> pd.DataFrame:
+def _scaling_results() -> pd.DataFrame:
     """Construct a comparison in which the selected rate depends on both dimension and budget.
 
     The rates for the two dimensions switch at the last checkpoint, so
@@ -302,12 +290,12 @@ def _scaling_results(profile: Profile) -> pd.DataFrame:
         (2, 8): 1e-2,
     }
     rows = []
-    for dim, size in product(profile.dims, profile.train_sizes):
+    for dim, size in product(PROFILE.dims, PROFILE.train_sizes):
         common = dict(
             model="spectral", train_pool_size=TINY_LAYOUT.train_stop, dim=dim, train_size=size
         )
         best_lr = selected_lrs[dim, size]
-        for lr, (data, init) in product(profile.lrs, profile.tuning_seeds):
+        for lr, (data, init) in product(PROFILE.lrs, PROFILE.tuning_seeds):
             rows.append(
                 dict(
                     **common,
@@ -318,7 +306,7 @@ def _scaling_results(profile: Profile) -> pd.DataFrame:
                     val_logloss=(0.1 if lr == best_lr else 0.3) + init / 100,
                 )
             )
-        for data, init in profile.evaluation_seeds:
+        for data, init in PROFILE.evaluation_seeds:
             rows.append(
                 dict(
                     **common,
@@ -330,12 +318,4 @@ def _scaling_results(profile: Profile) -> pd.DataFrame:
                     test_brier=0.25,
                 )
             )
-    return pd.DataFrame(rows)[RAW_COLUMNS]
-
-
-def _write_tiny_higgs(path: Path) -> None:
-    row = np.arange(TINY_LAYOUT.rows, dtype=np.float32)[:, None]
-    field = np.arange(NUM_FEATURES, dtype=np.float32)[None, :]
-    features = row + field / 10
-    labels = (np.arange(TINY_LAYOUT.rows) % 2).astype(np.float32)[:, None]
-    np.savetxt(path, np.concatenate((labels, features), axis=1), delimiter=",")
+    return pd.DataFrame(rows)
