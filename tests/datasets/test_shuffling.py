@@ -1,18 +1,10 @@
+"""Build the expected stream in memory and compare it with the cached permutations."""
+
 from pathlib import Path
 
 import numpy as np
 
 from paper.datasets import ShuffledEpochs
-
-
-def _successive_orders(size: int, seed: int, passes: int) -> tuple[np.ndarray, ...]:
-    rng = np.random.default_rng(seed)
-    order = np.arange(size, dtype=np.uint32)
-    result = []
-    for _ in range(passes):
-        rng.shuffle(order)
-        result.append(order.copy())
-    return tuple(result)
 
 
 def test_shuffled_epochs_are_successive_full_permutations(tmp_path: Path):
@@ -22,9 +14,7 @@ def test_shuffled_epochs_are_successive_full_permutations(tmp_path: Path):
 
     first_epoch = np.random.default_rng(7).permutation(101).astype(np.uint32)
     np.testing.assert_array_equal(orders[0], first_epoch)
-    for actual, expected in zip(
-        orders, _successive_orders(101, seed=7, passes=3), strict=True
-    ):
+    for actual, expected in zip(orders, _successive_orders(101, seed=7, passes=3), strict=True):
         assert actual.dtype == np.uint32
         np.testing.assert_array_equal(actual, expected)
         np.testing.assert_array_equal(np.sort(actual), np.arange(101))
@@ -46,9 +36,7 @@ def test_preparing_more_passes_preserves_cached_prefix(tmp_path: Path):
 
     assert paths[:2] == prefix_paths
     assert tuple(path.read_bytes() for path in paths[:2]) == prefix_bytes
-    for path, expected in zip(
-        paths, _successive_orders(17, seed=3, passes=4), strict=True
-    ):
+    for path, expected in zip(paths, _successive_orders(17, seed=3, passes=4), strict=True):
         np.testing.assert_array_equal(np.load(path, allow_pickle=False), expected)
 
 
@@ -68,3 +56,13 @@ def test_batches_are_global_across_pass_boundaries(tmp_path: Path):
     prefix = list(shuffled.batches(stop=8, batch_size=4))
     for actual, expected in zip(prefix, batches[:2], strict=True):
         np.testing.assert_array_equal(actual, expected)
+
+
+def _successive_orders(size: int, seed: int, passes: int) -> tuple[np.ndarray, ...]:
+    rng = np.random.default_rng(seed)
+    order = np.arange(size, dtype=np.uint32)
+    result = []
+    for _ in range(passes):
+        rng.shuffle(order)
+        result.append(order.copy())
+    return tuple(result)

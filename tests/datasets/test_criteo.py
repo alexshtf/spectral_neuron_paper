@@ -1,3 +1,5 @@
+"""Follow numeric and categorical fields through both Criteo encodings to a minibatch."""
+
 from compression import zstd
 from pathlib import Path
 
@@ -20,32 +22,7 @@ from paper.datasets.criteo import (
 from paper.datasets.criteo.preprocessing import _bucket_numeric
 from tests.datasets.criteo_sample import write_tiny_criteo
 
-
-def _compress_zstd(path: Path) -> Path:
-    compressed = path.with_name(f"{path.name}.zstd")
-    compressed.write_bytes(zstd.compress(path.read_bytes(), level=3))
-    path.unlink()
-    return compressed
-
-
-def _categorical_vocabularies() -> tuple[np.ndarray, ...]:
-    return tuple(
-        np.array([7, 9], dtype=np.uint32) for _ in range(NUM_CATEGORICAL_FIELDS)
-    )
-
-
-def _assert_arrays(actual, expected):
-    for actual_array, expected_array in zip(actual, expected, strict=True):
-        if expected_array is None:
-            assert actual_array is None
-        else:
-            np.testing.assert_array_equal(actual_array, expected_array)
-
-
-def _global_ids(local_ids, field_offsets):
-    return np.asarray(local_ids, dtype=np.int32) + np.asarray(
-        field_offsets, dtype=np.int32
-    )
+# Field encodings with hand-built vocabularies
 
 
 def test_winner_style_numeric_buckets():
@@ -111,6 +88,13 @@ def test_hybrid_preprocessor_separates_special_and_positive_values():
     assert preprocessor.field_offsets.dtype == np.int32
 
 
+def _categorical_vocabularies() -> tuple[np.ndarray, ...]:
+    return tuple(np.array([7, 9], dtype=np.uint32) for _ in range(NUM_CATEGORICAL_FIELDS))
+
+
+# Learn the encodings and check the cached splits
+
+
 def test_prepare_corpus_streams_zstd_source(tmp_path):
     raw_path = tmp_path / "train.txt"
     write_tiny_criteo(raw_path, rows=17)
@@ -124,6 +108,13 @@ def test_prepare_corpus_streams_zstd_source(tmp_path):
         [int(row % 4 == 0) for row in range(17)],
     )
     assert not raw_path.exists()
+
+
+def _compress_zstd(path: Path) -> Path:
+    compressed = path.with_name(f"{path.name}.zstd")
+    compressed.write_bytes(zstd.compress(path.read_bytes(), level=3))
+    path.unlink()
+    return compressed
 
 
 def test_hybrid_preprocessor_fits_sampled_positive_statistics(tmp_path):
@@ -145,9 +136,7 @@ def test_hybrid_preprocessor_fits_sampled_positive_statistics(tmp_path):
     )
 
     hybrid = load_preprocessor(paths["hybrid"])
-    rows = np.random.default_rng(7).choice(
-        corpus.train_stop, size=8, replace=False, shuffle=False
-    )
+    rows = np.random.default_rng(7).choice(corpus.train_stop, size=8, replace=False, shuffle=False)
     sampled = corpus.numerics()[rows, 0]
     positive = np.log1p(sampled[sampled > 0])
     assert isinstance(hybrid, HybridPreprocessor)
@@ -156,8 +145,78 @@ def test_hybrid_preprocessor_fits_sampled_positive_statistics(tmp_path):
     np.testing.assert_allclose(hybrid.positive_scale[0], scale if scale > 0 else 1.0)
 
 
+def test_encoded_cache_matches_preprocessor_with_local_ids(encoded_variants):
+    corpus, variants = encoded_variants
+    for preprocessor, data in variants.values():
+        sources = (
+            (data.train_path, slice(0, corpus.train_stop)),
+            (data.holdout_path, slice(corpus.train_stop, corpus.rows)),
+        )
+        for split_path, rows in sources:
+            split = load_encoded(split_path)
+            assert split.feature_ids.dtype == np.uint16
+            expected_ids, expected_weights = preprocessor.encode(
+                np.asarray(corpus.numerics()[rows]),
+                np.asarray(corpus.categoricals()[rows]),
+            )
+            _assert_arrays(
+                (
+                    _global_ids(split.feature_ids, data.field_offsets),
+                    split.feature_values,
+                    split.labels,
+                ),
+                (expected_ids, expected_weights, np.asarray(corpus.labels()[rows])),
+            )
+
+
+# Read sequential holdouts and shuffled training batches
+
+
+def test_criteo_task_respects_holdout_boundaries(encoded_variants):
+    corpus, variants = encoded_variants
+    _, data = variants["bucket"]
+    task = CriteoTask(data, corpus.shuffled_epochs(7), batch_size=4)
+
+    val_labels = np.concatenate([labels.numpy() for _, labels in task.val_batches()])
+    test_labels = np.concatenate([labels.numpy() for _, labels in task.test_batches()])
+    labels = corpus.labels()
+    np.testing.assert_array_equal(val_labels, labels[corpus.train_stop : corpus.val_stop])
+    np.testing.assert_array_equal(test_labels, labels[corpus.val_stop :])
+
+
+def test_criteo_task_gathers_shuffled_training_batches(encoded_variants):
+    corpus, variants = encoded_variants
+    batch_size = 4
+    order = corpus.shuffled_epochs(7)
+    order.prepare(2)
+    train_size = corpus.train_stop + 3
+    expected_rows = np.concatenate(list(order.batches(train_size, batch_size)))
+
+    for _, data in variants.values():
+        task = CriteoTask(data, order, batch_size)
+        expected = load_encoded(data.train_path)
+        batches = list(task.train_batches(train_size))
+        ids = np.concatenate([inputs[0].numpy() for inputs, _ in batches])
+        labels = np.concatenate([labels.numpy() for _, labels in batches])
+        assert ids.dtype == np.int32
+
+        weights = expected_weights = None
+        if expected.feature_values is not None:
+            weights = np.concatenate([inputs[1].numpy() for inputs, _ in batches])
+            expected_weights = expected.feature_values[expected_rows]
+        expected_ids = _global_ids(expected.feature_ids[expected_rows], data.field_offsets)
+        _assert_arrays(
+            (ids, weights, labels),
+            (expected_ids, expected_weights, expected.labels[expected_rows]),
+        )
+
+
+# Shared encoded data and comparisons
+
+
 @pytest.fixture
 def encoded_variants(tmp_path):
+    """Fit both encodings to the same impressions and force several chunks per split."""
     raw_path = tmp_path / "train.txt"
     cache_dir = tmp_path / "cache"
     write_tiny_criteo(raw_path, rows=103)
@@ -178,81 +237,14 @@ def encoded_variants(tmp_path):
     }
 
 
-def test_encoded_cache_matches_preprocessor_with_local_ids(encoded_variants):
-    corpus, variants = encoded_variants
-    for preprocessor, data in variants.values():
-        sources = (
-            (data.train_path, slice(0, corpus.train_stop)),
-            (data.holdout_path, slice(corpus.train_stop, corpus.rows)),
-        )
-        for split_path, rows in sources:
-            split = load_encoded(split_path)
-            assert split.feature_ids.dtype == np.uint16
-            _assert_arrays(
-                (
-                    _global_ids(split.feature_ids, data.field_offsets),
-                    split.feature_values,
-                    split.labels,
-                ),
-                (
-                    *preprocessor.encode(
-                        np.asarray(corpus.numerics()[rows]),
-                        np.asarray(corpus.categoricals()[rows]),
-                    ),
-                    np.asarray(corpus.labels()[rows]),
-                ),
-            )
+def _global_ids(local_ids, field_offsets):
+    """Translate the cache’s field-local IDs to indices in one shared embedding table."""
+    return np.asarray(local_ids, dtype=np.int32) + np.asarray(field_offsets, dtype=np.int32)
 
 
-def test_criteo_task_gathers_shuffled_training_batches(encoded_variants):
-    corpus, variants = encoded_variants
-    batch_size = 4
-    order = corpus.shuffled_epochs(7)
-    order.prepare(2)
-    train_size = corpus.train_stop + 3
-    expected_rows = np.concatenate(list(order.batches(train_size, batch_size)))
-
-    for _, data in variants.values():
-        task = CriteoTask(data, order, batch_size)
-        expected = load_encoded(data.train_path)
-        batches = list(task.train_batches(train_size))
-        actual_ids = np.concatenate(
-            [model_inputs[0].numpy() for model_inputs, _ in batches]
-        )
-        actual_values = (
-            None
-            if expected.feature_values is None
-            else np.concatenate(
-                [model_inputs[1].numpy() for model_inputs, _ in batches]
-            )
-        )
-        actual_labels = np.concatenate([labels.numpy() for _, labels in batches])
-        assert actual_ids.dtype == np.int32
-        _assert_arrays(
-            (actual_ids, actual_values, actual_labels),
-            (
-                _global_ids(expected.feature_ids[expected_rows], data.field_offsets),
-                (
-                    None
-                    if expected.feature_values is None
-                    else expected.feature_values[expected_rows]
-                ),
-                expected.labels[expected_rows],
-            ),
-        )
-
-
-def test_criteo_task_respects_holdout_boundaries(encoded_variants):
-    corpus, variants = encoded_variants
-    _, data = variants["bucket"]
-    task = CriteoTask(data, corpus.shuffled_epochs(7), batch_size=4)
-
-    val_labels = np.concatenate([labels.numpy() for _, labels in task.val_batches()])
-    test_labels = np.concatenate(
-        [labels.numpy() for _, labels in task.test_batches()]
-    )
-    labels = corpus.labels()
-    np.testing.assert_array_equal(
-        val_labels, labels[corpus.train_stop : corpus.val_stop]
-    )
-    np.testing.assert_array_equal(test_labels, labels[corpus.val_stop :])
+def _assert_arrays(actual, expected):
+    for actual_array, expected_array in zip(actual, expected, strict=True):
+        if expected_array is None:
+            assert actual_array is None
+        else:
+            np.testing.assert_array_equal(actual_array, expected_array)

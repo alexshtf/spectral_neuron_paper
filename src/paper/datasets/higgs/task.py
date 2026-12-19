@@ -15,21 +15,11 @@ from .corpus import HiggsCorpus
 
 @dataclass(frozen=True)
 class HiggsTask:
+    """Stream normalized training batches and make repeatable passes over both holdouts."""
+
     corpus: HiggsCorpus
     data_seed: int
     batch_size: int
-
-    def __reduce__(self):
-        # Reopen memory maps in the receiving process.
-        return type(self), (self.corpus, self.data_seed, self.batch_size)
-
-    @cached_property
-    def arrays(self):
-        return self.corpus.features(), self.corpus.labels()
-
-    @cached_property
-    def normalization(self):
-        return np.asarray((self.corpus.feature_mean, self.corpus.feature_scale), dtype=np.float32)
 
     def train_batches(self, max_examples: int) -> Iterator[Batch]:
         order = self.corpus.shuffled_epochs(self.data_seed)
@@ -44,6 +34,7 @@ class HiggsTask:
         return self._batches(batch_slices(self.corpus.val_stop, self.corpus.rows, self.batch_size))
 
     def _batches(self, indices) -> Iterator[Batch]:
+        """Normalize a private copy because sequential slices share the raw memory map."""
         features, labels = self.arrays
         mean, scale = self.normalization
         for rows in indices:
@@ -51,3 +42,15 @@ class HiggsTask:
             x -= mean
             x /= scale
             yield (torch.from_numpy(x),), torch.from_numpy(labels[rows].astype(np.float32))
+
+    @cached_property
+    def arrays(self):
+        return self.corpus.features(), self.corpus.labels()
+
+    @cached_property
+    def normalization(self):
+        return np.asarray((self.corpus.feature_mean, self.corpus.feature_scale), dtype=np.float32)
+
+    def __reduce__(self):
+        # Reopen memory maps in the receiving process.
+        return type(self), (self.corpus, self.data_seed, self.batch_size)

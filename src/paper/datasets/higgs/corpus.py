@@ -54,6 +54,8 @@ FEATURE_NAMES = (
 
 @dataclass(frozen=True)
 class HiggsLayout:
+    """Exclusive row boundaries for the training and validation prefixes."""
+
     rows: int
     train_stop: int
     val_stop: int
@@ -71,27 +73,6 @@ class HiggsLayout:
 OFFICIAL_LAYOUT = HiggsLayout(11_000_000, 10_000_000, 10_500_000)
 
 
-def _combine_moments(
-    count: int,
-    mean: np.ndarray,
-    squared_deviations: np.ndarray,
-    values: np.ndarray,
-) -> tuple[int, np.ndarray, np.ndarray]:
-    values = np.asarray(values, dtype=np.float64)
-    batch_count = len(values)
-    batch_mean = values.mean(axis=0)
-    centered = values - batch_mean
-    total = count + batch_count
-    delta = batch_mean - mean
-    mean = mean + delta * (batch_count / total)
-    squared_deviations = (
-        squared_deviations
-        + np.square(centered).sum(axis=0)
-        + np.square(delta) * (count * batch_count / total)
-    )
-    return total, mean, squared_deviations
-
-
 def prepare_corpus(
     raw_path: Path,
     cache_dir: Path,
@@ -100,8 +81,8 @@ def prepare_corpus(
     chunk_size: int = 250_000,
     progress: bool = False,
     progress_file: TextIO | None = None,
-) -> "HiggsCorpus":
-    """Convert the CSV to memory-mapped arrays, trusting an existing cache."""
+) -> HiggsCorpus:
+    """Open the cache or build it from the CSV, checking the requested split."""
     report = Progress(progress, progress_file)
     cache_dir.mkdir(parents=True, exist_ok=True)
     if (cache_dir / METADATA_FILE).exists():
@@ -109,53 +90,95 @@ def prepare_corpus(
         report.cached("HIGGS corpus", corpus.rows)
         return corpus
 
-    rows = count = 0
-    mean = np.zeros(NUM_FEATURES)
-    squared_deviations = np.zeros(NUM_FEATURES)
+    _write_arrays(raw_path, cache_dir, layout, chunk_size, report)
+    return HiggsCorpus.open(cache_dir, layout=layout)
+
+
+def _write_arrays(
+    raw_path: Path,
+    cache_dir: Path,
+    layout: HiggsLayout,
+    chunk_size: int,
+    report: Progress,
+) -> None:
+    """Keep every row on disk but fit the normalization on just the training prefix."""
+    rows = 0
+    moments = _TrainingMoments()
     with (
         write_corpus(cache_dir, FEATURES_FILE, LABELS_FILE) as (features, labels, metadata),
         open_dataset_file(raw_path) as source,
         report.rows("Preparing HIGGS corpus", layout.rows) as bar,
     ):
         for chunk in pd.read_csv(source, header=None, dtype=np.float32, chunksize=chunk_size):
-            if chunk.shape[1] != NUM_FEATURES + 1:
-                raise ValueError(f"expected {NUM_FEATURES + 1} columns; got {chunk.shape[1]}")
-            if rows + len(chunk) > layout.rows:
-                raise ValueError(f"expected {layout.rows:,} rows; input has more")
-            values = chunk.to_numpy()
-            x, y = values[:, 1:], values[:, 0]
-            if not np.isfinite(x).all():
-                raise ValueError("HIGGS features must all be finite")
-            if not ((y == 0) | (y == 1)).all():
-                raise ValueError("HIGGS labels must be binary")
-
+            x, y = _split_chunk(chunk, rows, layout)
             x.tofile(features)
             y.astype(np.uint8).tofile(labels)
+
+            # A chunk may straddle the training/validation boundary.
             if rows < layout.train_stop:
-                count, mean, squared_deviations = _combine_moments(
-                    count,
-                    mean,
-                    squared_deviations,
-                    x[: layout.train_stop - rows],
-                )
+                moments.update(x[: layout.train_stop - rows])
             rows += len(chunk)
             bar.update(len(chunk))
 
         if rows != layout.rows:
             raise ValueError(f"expected {layout.rows:,} rows; got {rows:,}")
-        scale = np.sqrt(squared_deviations / count)
-        scale[scale == 0] = 1
         metadata.update(
             layout=asdict(layout),
-            feature_mean=mean.tolist(),
-            feature_scale=scale.tolist(),
+            feature_mean=moments.mean.tolist(),
+            feature_scale=moments.scale.tolist(),
         )
 
-    return HiggsCorpus.open(cache_dir, layout=layout)
+
+def _split_chunk(
+    chunk: pd.DataFrame, rows_read: int, layout: HiggsLayout
+) -> tuple[np.ndarray, np.ndarray]:
+    """Check the source schema before separating dense features and binary labels."""
+    if chunk.shape[1] != NUM_FEATURES + 1:
+        raise ValueError(f"expected {NUM_FEATURES + 1} columns; got {chunk.shape[1]}")
+    if rows_read + len(chunk) > layout.rows:
+        raise ValueError(f"expected {layout.rows:,} rows; input has more")
+    values = chunk.to_numpy()
+    x, y = values[:, 1:], values[:, 0]
+    if not np.isfinite(x).all():
+        raise ValueError("HIGGS features must all be finite")
+    if not ((y == 0) | (y == 1)).all():
+        raise ValueError("HIGGS labels must be binary")
+    return x, y
+
+
+class _TrainingMoments:
+    """Merge per-chunk means and sums of squared deviations in float64."""
+
+    def __init__(self):
+        self.count = 0
+        self.mean = np.zeros(NUM_FEATURES)
+        self.squared_deviations = np.zeros(NUM_FEATURES)
+
+    def update(self, values: np.ndarray) -> None:
+        values = np.asarray(values, dtype=np.float64)
+        batch_count = len(values)
+        batch_mean = values.mean(axis=0)
+        centered = values - batch_mean
+        total = self.count + batch_count
+        delta = batch_mean - self.mean
+
+        # The final term accounts for the difference between the two means.
+        self.mean += delta * (batch_count / total)
+        self.squared_deviations += np.square(centered).sum(axis=0)
+        self.squared_deviations += np.square(delta) * (self.count * batch_count / total)
+        self.count = total
+
+    @property
+    def scale(self) -> np.ndarray:
+        scale = np.sqrt(self.squared_deviations / self.count)
+        scale[scale == 0] = 1
+        return scale
 
 
 @dataclass(frozen=True)
 class HiggsCorpus(Corpus):
+    """Share the cache path and training statistics across worker processes."""
+
     cache_dir: Path
     layout: HiggsLayout
     feature_mean: tuple[float, ...]
@@ -167,7 +190,8 @@ class HiggsCorpus(Corpus):
         cache_dir: Path,
         *,
         layout: HiggsLayout | None = None,
-    ) -> "HiggsCorpus":
+    ) -> HiggsCorpus:
+        """Read only metadata here. The task opens the large arrays on first use."""
         cache_dir = Path(cache_dir)
         metadata = read_metadata(cache_dir)
         cached_layout = HiggsLayout(**metadata["layout"])

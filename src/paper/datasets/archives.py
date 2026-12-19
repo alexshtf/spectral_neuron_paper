@@ -32,6 +32,7 @@ def download_zip(path: Path, url: Callable[[], str]) -> Path:
 
 
 def write_dataset(data: pd.DataFrame, path: Path, citation: str) -> None:
+    """Publish the cleaned rows beside the citation for the source archive."""
     with atomic_path(path) as partial:
         data.to_parquet(partial, compression="zstd", index=False)
     (path.parent / "citation.bib").write_text(citation)

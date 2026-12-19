@@ -25,46 +25,22 @@ CITATION = """@misc{eccc2025idf,
 """
 
 
-def station_locations(archive: ZipFile) -> pd.DataFrame:
-    log = next(name for name in archive.namelist() if name.endswith("_log_included.txt"))
-    # The station index repeats one location with two different record lengths.
-    stations = pd.read_csv(
-        archive.open(log),
-        encoding="latin1",
-        skipinitialspace=True,
-        usecols=["ID", "Lat", "Lon", "Elv-Alt"],
-        dtype={"ID": str},
-    ).drop_duplicates()
-    stations.columns = ["station_id", "latitude", "longitude", "elevation_m"]
-    latitude = np.deg2rad(stations.latitude)
-    longitude = np.deg2rad(stations.longitude)
-    return stations.assign(
-        geo_x=np.cos(latitude) * np.cos(longitude),
-        geo_y=np.cos(latitude) * np.sin(longitude),
-        geo_z=np.sin(latitude),
-    ).set_index("station_id")
-
-
-def annual_maxima(archive: ZipFile) -> pd.DataFrame:
-    rows = []
-    for name in archive.namelist():
-        if not name.endswith(".txt"):
-            continue
-        # ECCC names each file idf_version_yyyy_mm_dd_region_province_ID_name.txt.
-        station_id = Path(name).stem.split("_", 8)[7]
-        text = archive.read(name).decode("latin1")
-        # Stop before the summary and the list of exceptional storms.
-        table = text.split("Table 1 :", 1)[1].split("# Yrs.", 1)[0]
-        for line in table.splitlines():
-            fields = line.split()
-            if fields and fields[0].isdigit():
-                if len(fields) != 1 + len(DURATIONS):
-                    raise ValueError(f"Unexpected annual rainfall row in {name}: {line}")
-                rows.append((station_id, int(fields[0]), *map(float, fields[1:])))
-    return pd.DataFrame(rows, columns=["station_id", "year", *DURATIONS])
+def prepare(directory: Path) -> None:
+    """Cache the ECCC archive and write cleaned annual maxima with the dataset citation."""
+    archive = download_zip(directory / "raw" / ARCHIVE, lambda: f"{SOURCE}/{ARCHIVE}")
+    data = read_rainfall(archive)
+    output = directory / DEFAULT_DATA.name
+    write_dataset(data, output, CITATION)
+    n_stations = data.station_id.nunique()
+    print(f"{len(data):,} annual maxima from {n_stations} stations saved to {output}")
 
 
 def read_rainfall(path: Path) -> pd.DataFrame:
+    """Join regional tables to the station index and keep one row per observed duration.
+
+    A station-year can have measurements for only some durations. Reshaping
+    before filtering preserves every available maximum.
+    """
     stations = None
     regions = []
     with ZipFile(path) as bundle:
@@ -93,13 +69,45 @@ def read_rainfall(path: Path) -> pd.DataFrame:
     return data.sort_values(["station_id", "year", "duration_min"])
 
 
-def prepare(directory: Path) -> None:
-    archive = download_zip(directory / "raw" / ARCHIVE, lambda: f"{SOURCE}/{ARCHIVE}")
-    data = read_rainfall(archive)
-    output = directory / DEFAULT_DATA.name
-    write_dataset(data, output, CITATION)
-    n_stations = data.station_id.nunique()
-    print(f"{len(data):,} annual maxima from {n_stations} stations saved to {output}")
+def station_locations(archive: ZipFile) -> pd.DataFrame:
+    """Map latitude and longitude to the unit sphere so nearby locations stay close."""
+    log = next(name for name in archive.namelist() if name.endswith("_log_included.txt"))
+    # The station index repeats one location with two different record lengths.
+    stations = pd.read_csv(
+        archive.open(log),
+        encoding="latin1",
+        skipinitialspace=True,
+        usecols=["ID", "Lat", "Lon", "Elv-Alt"],
+        dtype={"ID": str},
+    ).drop_duplicates()
+    stations.columns = ["station_id", "latitude", "longitude", "elevation_m"]
+    latitude = np.deg2rad(stations.latitude)
+    longitude = np.deg2rad(stations.longitude)
+    return stations.assign(
+        geo_x=np.cos(latitude) * np.cos(longitude),
+        geo_y=np.cos(latitude) * np.sin(longitude),
+        geo_z=np.sin(latitude),
+    ).set_index("station_id")
+
+
+def annual_maxima(archive: ZipFile) -> pd.DataFrame:
+    """Extract Table 1 from each station file, retaining the nine duration columns."""
+    rows = []
+    for name in archive.namelist():
+        if not name.endswith(".txt"):
+            continue
+        # ECCC names each file idf_version_yyyy_mm_dd_region_province_ID_name.txt.
+        station_id = Path(name).stem.split("_", 8)[7]
+        text = archive.read(name).decode("latin1")
+        # Stop before the summary and the list of exceptional storms.
+        table = text.split("Table 1 :", 1)[1].split("# Yrs.", 1)[0]
+        for line in table.splitlines():
+            fields = line.split()
+            if fields and fields[0].isdigit():
+                if len(fields) != 1 + len(DURATIONS):
+                    raise ValueError(f"Unexpected annual rainfall row in {name}: {line}")
+                rows.append((station_id, int(fields[0]), *map(float, fields[1:])))
+    return pd.DataFrame(rows, columns=["station_id", "year", *DURATIONS])
 
 
 if __name__ == "__main__":
