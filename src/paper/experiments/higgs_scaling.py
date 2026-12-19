@@ -117,7 +117,7 @@ class HiggsModelSpec(scaling.ModelSpec):
     scaled = (*_MLP_DEPTHS, "spectral")
 
     def make_model(self, input_dim: int = NUM_FEATURES) -> nn.Module:
-        if self.variant == "spectral":
+        if self.model == "spectral":
             return SpectralNeuron(input_dim, self.dim)
         return make_mlp(input_dim, self.width(input_dim), self.depth)
 
@@ -126,11 +126,11 @@ class HiggsModelSpec(scaling.ModelSpec):
         width = self.width(NUM_FEATURES)
         if self.depth:
             count = mlp_parameter_count(NUM_FEATURES, width, self.depth)
-        elif self.variant == "spectral":
+        elif self.model == "spectral":
             count = spectral_parameter_count(NUM_FEATURES, self.dim)
         else:
             count = NUM_FEATURES + 1
-        return dict(model=self.variant, dim=self.dim, width=width, num_parameters=count)
+        return dict(model=self.model, dim=self.dim, width=width, num_parameters=count)
 
     def width(self, input_dim: int) -> int:
         if not self.depth:
@@ -140,7 +140,7 @@ class HiggsModelSpec(scaling.ModelSpec):
 
     @property
     def depth(self) -> int:
-        return _MLP_DEPTHS.get(self.variant, 0)
+        return _MLP_DEPTHS.get(self.model, 0)
 
 
 PROFILES: dict[str, Profile] = {

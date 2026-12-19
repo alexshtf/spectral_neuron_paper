@@ -21,7 +21,7 @@ from functools import partial
 from itertools import product
 from math import ceil
 from pathlib import Path
-from typing import ClassVar, Self
+from typing import NamedTuple, Self
 
 import fitstream as fts
 import pandas as pd
@@ -101,6 +101,43 @@ class Profile(TuningGrid):
         ]
 
 
+class ModelSpec(NamedTuple):
+    """A classifier and the reference spectral dimension used to set its size.
+
+    For a spectral neuron, `dim` is the dimension of its coefficient
+    matrices. A multilayer perceptron matches the total parameter count
+    as closely as its integer width permits. A factorization machine
+    matches the count per feature. Linear baselines have a fixed size
+    and use `dim=0`.
+    """
+
+    model: str
+    dim: int = 0
+
+    baselines = ("linear",)
+    scaled = ("spectral",)
+
+    @classmethod
+    def grid(cls, profile: Profile, variant: str | None = None) -> list[Self]:
+        """Return model specifications for a complete comparison or a single `variant`.
+
+        Each linear baseline appears once. Each other model appears at
+        every reference dimension in the profile.
+        """
+        baselines = [cls(name) for name in cls.baselines]
+        scaled = [cls(name, dim) for dim, name in product(profile.dims, cls.scaled)]
+        specs = baselines + scaled
+        if variant is None:
+            return specs
+        if variant not in cls.variants():
+            raise ValueError(f"unknown variant {variant!r}")
+        return [spec for spec in specs if spec.model == variant]
+
+    @classmethod
+    def variants(cls) -> tuple[str, ...]:
+        return cls.baselines + cls.scaled
+
+
 def run_grid(
     profile: Profile,
     specs: Sequence[ModelSpec],
@@ -117,7 +154,7 @@ def run_grid(
     scores measured during that phase.
     """
     results = profile.run(
-        [(spec.variant, spec.dim) for spec in specs],
+        specs,
         partial(run_one, prepare_run=prepare_run),
         workers=workers,
         progress=progress,
@@ -174,49 +211,6 @@ def _report_timings(results: pd.DataFrame) -> None:
         )
 
 
-@dataclass(frozen=True)
-class ModelSpec:
-    """A classifier and the reference spectral dimension used to set its size.
-
-    For a spectral neuron, `dim` is the dimension of its coefficient
-    matrices. A multilayer perceptron matches the total parameter count
-    as closely as its integer width permits. A factorization machine
-    matches the count per feature. Linear baselines have a fixed size
-    and use `dim=0`.
-    """
-
-    variant: str
-    dim: int = 0
-
-    baselines: ClassVar[tuple[str, ...]] = ("linear",)
-    scaled: ClassVar[tuple[str, ...]] = ("spectral",)
-
-    @classmethod
-    def grid(cls, profile: Profile, variant: str | None = None) -> list[Self]:
-        """Return model specifications for a complete comparison or a single `variant`.
-
-        Each linear baseline appears once. Each other model appears at
-        every reference dimension in the profile.
-        """
-        specs = [cls(name) for name in cls.baselines]
-        specs.extend(cls(name, dim) for dim, name in product(profile.dims, cls.scaled))
-        if variant is None:
-            return specs
-        if variant not in cls.variants():
-            raise ValueError(f"unknown variant {variant!r}")
-        return [spec for spec in specs if spec.variant == variant]
-
-    def __post_init__(self):
-        if self.variant not in self.variants():
-            raise ValueError(f"unknown variant {self.variant!r}")
-        if self.dim < 0 or (self.variant in self.baselines) != (self.dim == 0):
-            raise ValueError("use dim=0 for linear baselines and a positive dim otherwise")
-
-    @classmethod
-    def variants(cls) -> tuple[str, ...]:
-        return cls.baselines + cls.scaled
-
-
 def summarize_results(
     raw: pd.DataFrame, profile: Profile, specs: Sequence[ModelSpec]
 ) -> pd.DataFrame:
@@ -243,10 +237,7 @@ def select_evaluations(
         raise ValueError("inconsistent training pools")
     if raw.loc[raw.phase == "evaluation", BINARY_OBJECTIVE.validation_metric].notna().any():
         raise ValueError("validation metrics belong only to tuning")
-    return profile.select_evaluations(
-        raw,
-        models=[(spec.variant, spec.dim) for spec in specs],
-    )
+    return profile.select_evaluations(raw, models=specs)
 
 
 def run_cli(name, profiles, run_profile, args):

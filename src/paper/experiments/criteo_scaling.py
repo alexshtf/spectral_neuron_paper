@@ -148,12 +148,12 @@ class CriteoModelSpec(scaling.ModelSpec):
 
     @property
     def preprocessing(self) -> PreprocessingKind:
-        return "hybrid" if self.variant.endswith("-continuous") else "bucket"
+        return "hybrid" if self.model.endswith("-continuous") else "bucket"
 
     def make_model(self, num_features: int) -> nn.Module:
-        if self.variant in self.baselines:
+        if self.model in self.baselines:
             return SparseLinear(num_features, NUM_FIELDS)
-        if self.variant == "fm":
+        if self.model == "fm":
             return FactorizationMachine(num_features, NUM_FIELDS, matched_fm_rank(self.dim))
         return SparseSpectralNeuron(num_features, NUM_FIELDS, self.dim)
 

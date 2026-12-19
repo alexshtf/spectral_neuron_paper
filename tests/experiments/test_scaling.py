@@ -190,7 +190,7 @@ def complete_raw() -> pd.DataFrame:
     """The smaller rate wins at both checkpoints. The two test scores, 1 and 3, have median 2."""
     rows = []
     for spec, size in product(SPECS, TRAIN_SIZES):
-        common = dict(train_pool_size=20, model=spec.variant, dim=spec.dim, train_size=size)
+        common = dict(train_pool_size=20, model=spec.model, dim=spec.dim, train_size=size)
         for lr, (data, init) in product(LEARNING_RATES, TUNING_SEEDS):
             rows.append(
                 dict(
