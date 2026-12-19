@@ -45,10 +45,10 @@ def test_monotone_scaling_rejects_mixed_target_families():
 @pytest.mark.parametrize("target_kind", ["general", "monotone", "monotone-both"])
 def test_scaling_plots_compare_symmetric_and_gram_without_merging_curves(target_kind):
     variants = {
-        "symmetric": ("Symmetric", "-"),
+        "symmetric": ("Unconstrained", "-"),
     }
     if target_kind != "general":
-        variants["triangular-gram"] = ("PSD Gram", "--")
+        variants["triangular-gram"] = ("Triangular Gram", "--")
     summary = _summary(
         targets=(target_kind,), models=tuple(variants), complexities=(5, 10), dims=(3, 5)
     )
@@ -131,6 +131,7 @@ def _summary(
     ).to_frame(index=False)
     scale = grid.model.map({model: index for index, model in enumerate(models, 1)})
     return grid.assign(
+        n=4,
         median_test_rmse=scale / grid.train_size,
         q25_test_rmse=0.8 * scale / grid.train_size,
         q75_test_rmse=1.2 * scale / grid.train_size,

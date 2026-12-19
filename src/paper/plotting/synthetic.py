@@ -13,11 +13,8 @@ import pandas as pd
 from matplotlib.figure import Figure, SubFigure
 from matplotlib.layout_engine import ConstrainedLayoutEngine
 
-# Compare free symmetric coefficients with a PSD Gram monotone tail.
-CURVE_STYLES = {
-    "symmetric": ("Symmetric", "#1f77b4", "-"),
-    "triangular-gram": ("PSD Gram", "#444444", "--"),
-}
+from ._common import SPECTRAL_STYLES
+
 SYNTHETIC_TRAIN_SIZE_LABEL = "training-sample budget"
 
 
@@ -34,13 +31,13 @@ def plot_monotone_scaling(summary: pd.DataFrame) -> Figure:
     either `"monotone"` or `"monotone-both"`.
     """
     _check_target_kind(summary, "monotone", "monotone-both")
-    if set(summary.model) != CURVE_STYLES.keys():
+    if set(summary.model) != SPECTRAL_STYLES.keys():
         raise ValueError("monotone scaling expects unconstrained and monotone models")
     return _plot_scaling(summary)
 
 
 def _check_target_kind(summary: pd.DataFrame, *expected: str) -> None:
-    unknown = set(summary.model) - CURVE_STYLES.keys()
+    unknown = set(summary.model) - SPECTRAL_STYLES.keys()
     if unknown:
         raise ValueError(f"unknown spectral models: {sorted(unknown)}")
     target_kinds = sorted(summary["target_kind"].dropna().unique())
@@ -83,10 +80,10 @@ def _plot_panel(fig: Figure | SubFigure, summary: pd.DataFrame) -> None:
                 ax.set_visible(False)
                 continue
 
-            for model, style in CURVE_STYLES.items():
+            for model, style in SPECTRAL_STYLES.items():
                 group = cell.loc[cell.model == model]
                 if not group.empty:
-                    _plot_curve(ax, group, *style)
+                    style.plot_band(ax, group, "test_rmse")
 
             ax.set_title(f"complexity={complexity}, dim={dim}")
             _finish_scaling_axis(ax, cell)
@@ -95,15 +92,6 @@ def _plot_panel(fig: Figure | SubFigure, summary: pd.DataFrame) -> None:
         fig,
         axes.ravel(),
         borderaxespad=2 if isinstance(fig, SubFigure) else 0.5,
-    )
-
-
-def _plot_curve(ax, group, label, color, linestyle):
-    curve = group.sort_values("train_size")
-    x = curve.train_size
-    ax.plot(x, curve.median_test_rmse, marker="o", label=label, color=color, linestyle=linestyle)
-    ax.fill_between(
-        x, curve.q25_test_rmse, curve.q75_test_rmse, alpha=0.15, color=color, linewidth=0
     )
 
 

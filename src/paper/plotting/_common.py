@@ -1,9 +1,12 @@
-"""Learning curves for the HIGGS and Criteo classification experiments.
+"""Learning curves for the scaling and sample efficiency studies.
 
-Each row of the summary describes one model at a given matrix
-dimension and number of training examples. A dimension of zero
-identifies a linear classifier. Its predictions are independent of
-the reference dimension, so the same curve appears in every panel.
+Each point shows the median score of repeated fits. The shaded band
+extends from the first to the third quartile. All studies use the column
+names produced by `summarize_quantiles`.
+
+For HIGGS and Criteo, a dimension of zero identifies a linear classifier.
+Its predictions are independent of the reference dimension, so we repeat
+its curve in every panel.
 """
 
 from dataclasses import dataclass
@@ -40,28 +43,38 @@ class CurveStyle:
     marker: str
     dashes: tuple[int, ...] = ()
 
-    def plot(self, ax: Axes, curve: pd.DataFrame, metric: str) -> None:
-        """Plot the median and shade the interquartile range where we have repeated fits."""
-        curve = curve.sort_values("train_size")
+    def plot_band(self, ax: Axes, curve: pd.DataFrame, metric: str, *, size="train_size") -> None:
+        """Plot the median and shade the interquartile range across fits at each sample size."""
+        curve = curve.sort_values(size)
+        x = curve[size]
+        self.plot(ax, x, curve[f"median_{metric}"], markeredgewidth=0.75, markeredgecolor="w")
+        ax.fill_between(
+            x,
+            curve[f"q25_{metric}"],
+            curve[f"q75_{metric}"],
+            where=curve.n > 1,
+            color=self.color,
+            alpha=0.15,
+            linewidth=0,
+        )
+
+    def plot(self, ax, x, y, **kwargs):
         ax.plot(
-            curve.train_size,
-            curve[f"median_test_{metric}"],
+            x,
+            y,
             label=self.label,
             color=self.color,
             marker=self.marker,
             dashes=self.dashes,
             linewidth=2,
-            markeredgewidth=0.75,
-            markeredgecolor="w",
+            **kwargs,
         )
-        ax.fill_between(
-            curve.train_size,
-            curve[f"q25_test_{metric}"],
-            curve[f"q75_test_{metric}"],
-            where=curve.n > 1,
-            color=self.color,
-            alpha=0.15,
-        )
+
+
+SPECTRAL_STYLES = {
+    "symmetric": CurveStyle("Unconstrained", "#1763a0", "o"),
+    "triangular-gram": CurveStyle("Triangular Gram", "#cb5016", "s", (4, 2)),
+}
 
 
 def plot_models(summary, styles, *, metric, title, capacity_title=None) -> Figure:
@@ -88,7 +101,7 @@ def plot_models(summary, styles, *, metric, title, capacity_title=None) -> Figur
         if set(panel.model) != styles.keys():
             raise ValueError("summary has an incomplete model/dimension grid")
         for model, style in styles.items():
-            style.plot(ax, panel.loc[panel.model == model], metric)
+            style.plot_band(ax, panel.loc[panel.model == model], f"test_{metric}")
         if capacity_title:
             ax.set_title(capacity_title(panel, dim), fontsize="small")
         else:
@@ -114,7 +127,7 @@ def plot_dimensions(summary, *, metric, title, xlim, by="dim") -> Figure:
     for (dim, curve), color, marker in zip(
         summary.groupby(by), cycle(DIMENSION_COLORS), cycle(_DIMENSION_MARKERS)
     ):
-        CurveStyle(dim, color, marker).plot(ax, curve, metric)
+        CurveStyle(dim, color, marker).plot_band(ax, curve, f"test_{metric}")
 
     _label_axes(ax, metric)
     if xlim is not None:
