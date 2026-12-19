@@ -228,17 +228,10 @@ standardization statistics on the training partition.
 
 ### Predicting exceedances at unseen stations
 
-Run `make rainfall WORKERS=14` to train only SMM and combine it with the two
-spectral arms in `local-runs/rainfall_full.csv.zst`. The full run checks the
-saved split seed, training row counts, parameter counts, seed grids and
-selected learning rates before training 576 tuning and 1,152 evaluation
-fits. The 5,184 combined rows go to `local-runs/rainfall_full.parquet`.
-The source file stays unchanged.
-
-Use `make rainfall RAINFALL_SPECTRAL= WORKERS=14` to train all three arms
-from scratch. The `sanity` and `small` profiles train all arms by default.
-Set `RAINFALL_SPECTRAL` to a two-arm file from the same dataset and profile
-to reuse it. Use `RAINFALL` for the input Parquet path and `OUT_DIR` for outputs.
+Run `make rainfall WORKERS=14` to fit all three models. The full profile
+writes 1,728 tuning fits and 3,456 evaluation fits to
+`local-runs/rainfall_full.parquet`. Set `RAINFALL` to choose another input
+Parquet file and `OUT_DIR` to choose the output directory.
 
 The full experiment varies the number of training stations from 4 to 512 in
 powers of two. A fixed split (seed 2026) reserves 113 stations for validation

@@ -75,6 +75,10 @@ class Profile(TuningGrid):
     stopping: EarlyStopping
     batch_size: int = 512
 
+    @property
+    def models(self) -> list[tuple[Arm, int]]:
+        return list(product(Arm, self.dims))
+
 
 def run_grid(
     profile: Profile,
@@ -82,7 +86,6 @@ def run_grid(
     *,
     workers: int,
     progress: bool,
-    arms: tuple[Arm, ...] = tuple(Arm),
 ) -> pd.DataFrame:
     """Select a learning rate for each model, dimension and sample size, then retrain.
 
@@ -91,7 +94,7 @@ def run_grid(
     one row per fit from both phases.
     """
     return profile.run(
-        list(product(arms, profile.dims)),
+        profile.models,
         partial(run_one, profile=profile, prepare_task=prepare_task),
         workers=workers,
         progress=progress,
@@ -140,19 +143,14 @@ def run_one(
     ]
 
 
-def select_evaluations(
-    results: pd.DataFrame,
-    profile: Profile,
-    *,
-    arms: tuple[Arm, ...] = tuple(Arm),
-) -> pd.DataFrame:
+def select_evaluations(results: pd.DataFrame, profile: Profile) -> pd.DataFrame:
     """Validate the results and return the evaluation fits.
 
     We check the constraints and parameter counts for each model, the
     training row counts across paired fits and the learning rates selected
     by validation.
     """
-    monotone = results.model.map({arm.value: arm.n_monotone for arm in arms})
+    monotone = results.model.map({arm.value: arm.n_monotone for arm in Arm})
     if not results.n_monotone.eq(monotone).all():
         raise ValueError("Inconsistent model and monotonicity constraints")
     count = spectral_parameter_count(profile.num_features, results.dim)
@@ -162,7 +160,7 @@ def select_evaluations(
     if subsets.train_rows.nunique().gt(1).any():
         raise ValueError("Mismatched training subsets")
 
-    return profile.select_evaluations(results, models=list(product(arms, profile.dims)))
+    return profile.select_evaluations(results, models=profile.models)
 
 
 def profiles(

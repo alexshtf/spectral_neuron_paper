@@ -12,11 +12,6 @@ NIST ?= $(HOME)/datasets/nist_ground/ground.parquet
 RAINFALL ?= $(HOME)/datasets/rainfall/annual_maxima.parquet
 CRITEO ?=
 
-# The retained full rainfall run already contains both spectral arms.
-ifeq ($(PROFILE),full)
-RAINFALL_SPECTRAL ?= local-runs/rainfall_full.csv.zst
-endif
-
 EXPERIMENTS := univariate bivariate bivariate-monotone-both nist rainfall \
                higgs-scaling criteo-scaling higgs-robustness
 .PHONY: setup notebook test bivariate-both $(EXPERIMENTS)
@@ -37,11 +32,10 @@ bivariate-both: bivariate-monotone-both
 
 nist: EXPERIMENT_DATA = $(NIST)
 rainfall: EXPERIMENT_DATA = $(RAINFALL)
-rainfall: EXPERIMENT_ARGS = $(if $(RAINFALL_SPECTRAL),--reuse-spectral "$(RAINFALL_SPECTRAL)")
 higgs-scaling higgs-robustness: EXPERIMENT_DATA = $(HIGGS)
 criteo-scaling: EXPERIMENT_DATA = $(CRITEO)
 
 $(EXPERIMENTS):
 	taskset -c 0-$$(( $(WORKERS) - 1 )) uv run python -m paper.experiments.$(subst -,_,$@) \
 		--profile "$(PROFILE)" --workers "$(WORKERS)" --out-dir "$(OUT_DIR)" \
-		$(if $(EXPERIMENT_DATA),--data "$(EXPERIMENT_DATA)") $(EXPERIMENT_ARGS)
+		$(if $(EXPERIMENT_DATA),--data "$(EXPERIMENT_DATA)")

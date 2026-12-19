@@ -1,12 +1,11 @@
-"""Reusing the spectral fits must reproduce the results of training all three rainfall models."""
+"""The three rainfall models share station samples and use validation alone to select rates."""
 
 from dataclasses import replace
 
 import numpy as np
-import pandas as pd
 import pytest
 
-from paper.experiments import rainfall, sample_efficiency
+from paper.experiments import rainfall
 
 
 def test_rainfall_tuning_and_paired_evaluation(rainfall_data):
@@ -34,35 +33,9 @@ def test_rainfall_tuning_and_paired_evaluation(rainfall_data):
     rates = monotone[["duration_violation_rate", "threshold_violation_rate"]]
     assert (rates == 0).all().all()
 
+    with pytest.raises(ValueError, match="split seed"):
+        rainfall.select_evaluations(raw.assign(split_seed=0), profile)
+
     raw.loc[raw.phase == "evaluation", "lr"] = 0.5
     with pytest.raises(ValueError, match="learning rates"):
         rainfall.select_evaluations(raw, profile)
-
-
-def test_rainfall_reuse_trains_only_smm(rainfall_data, tmp_path, monkeypatch):
-    path, _ = rainfall_data
-    profile = rainfall.PROFILES["sanity"]
-    fresh = rainfall.run_profile(profile, data=path)
-    source = tmp_path / "spectral.csv.zst"
-    saved = fresh[fresh.model != "smm"].rename(columns={"model": "spectral_model"})
-    saved.to_csv(source, index=False)
-
-    def unexpected_spectral_fit(*args, **kwargs):
-        pytest.fail("The previous run already contains both spectral models")
-
-    monkeypatch.setattr(sample_efficiency, "SpectralNeuron", unexpected_spectral_fit)
-    combined = rainfall.run_profile(profile, data=path, reuse_spectral=source)
-    keys = ["phase", "model", "train_stations"]
-    pd.testing.assert_frame_equal(
-        fresh.sort_values(keys, ignore_index=True),
-        combined.sort_values(keys, ignore_index=True),
-        check_exact=True,
-    )
-
-    saved.iloc[:-1].to_csv(source, index=False)
-    with pytest.raises(ValueError, match="evaluation fits"):
-        rainfall.run_profile(profile, data=path, reuse_spectral=source)
-
-    saved.assign(split_seed=0).to_csv(source, index=False)
-    with pytest.raises(ValueError, match="split seed"):
-        rainfall.run_profile(profile, data=path, reuse_spectral=source)
