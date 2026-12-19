@@ -1,3 +1,5 @@
+"""From valid checkpoint budgets to the model, metrics and time observed at each event."""
+
 import fitstream as fts
 import pytest
 import torch
@@ -13,6 +15,8 @@ from paper.training import (
 )
 from paper.training.events import _adam_optimizers
 
+# Budget boundaries and optimizer choice
+
 
 def test_only_the_last_checkpoint_can_end_on_a_short_batch():
     validate_checkpoints((4, 8, 11), batch_size=4)
@@ -24,35 +28,36 @@ def test_nonterminal_checkpoints_must_align_with_batches():
         validate_checkpoints((1, 2, 5), batch_size=4)
 
 
-def test_checkpoint_metrics_describe_post_update_model():
-    x = torch.ones(1, 1)
-    y = torch.ones(1, 1)
-
-    class Task:
-        @staticmethod
-        def train_batches(max_examples: int):
-            for _ in range(max_examples):
-                yield (x,), y
-
-    model = nn.Linear(1, 1, bias=False)
-    nn.init.zeros_(model.weight)
-
-    events = fts.pipe(
-        train_events(Task(), model, lr=0.1, checkpoints=(1, 2), loss=nn.functional.mse_loss),
-        fts.augment(evaluate_on("val", lambda: [((x,), y)], evaluate_regression)),
-    )
-    result = fts.collect_pd(events)
-
-    with torch.inference_mode():
-        expected_rmse = torch.mean((model(x) - y) ** 2).sqrt().item()
-
-    assert result["val_rmse"].iloc[-1] == pytest.approx(expected_rmse)
-
-
 def test_binary_models_use_adam_and_sparse_adam():
     optimizers = _adam_optimizers(SparseLinear(3, 1), lr=0.1)
 
     assert tuple(map(type, optimizers)) == (torch.optim.Adam, torch.optim.SparseAdam)
+
+
+# Exactly one pass through the requested examples
+
+
+@pytest.mark.parametrize(
+    ("batch_sizes", "message"),
+    [
+        ((2,), "reached 2 examples; expected checkpoint 3"),
+        ((4,), "reached 4 examples; expected checkpoint 3"),
+        ((3, 1), "yielded more than 3 examples"),
+    ],
+)
+def test_trainer_asserts_actual_example_count(batch_sizes, message):
+    batches = [((torch.zeros(n, 1),), torch.zeros(n, 1)) for n in batch_sizes]
+
+    with pytest.raises(AssertionError, match=message):
+        list(
+            train_events(
+                _FixedBatches(batches),
+                nn.Linear(1, 1),
+                lr=0.1,
+                checkpoints=(3,),
+                loss=nn.functional.mse_loss,
+            )
+        )
 
 
 def test_training_consumes_each_nested_prefix_once():
@@ -91,105 +96,65 @@ def test_training_consumes_each_nested_prefix_once():
         (2, 4),
         (4, 7),
     ]
-    assert all(
-        "train_seconds" in event and event["model"] is model for event in events
-    )
+    assert all("train_seconds" in event and event["model"] is model for event in events)
     assert all(isinstance(event, fts.Event) for event in events)
 
 
-@pytest.mark.parametrize(
-    ("batch_sizes", "message"),
-    [
-        ((2,), "reached 2 examples; expected checkpoint 3"),
-        ((4,), "reached 4 examples; expected checkpoint 3"),
-        ((3, 1), "yielded more than 3 examples"),
-    ],
-)
-def test_trainer_asserts_actual_example_count(batch_sizes, message):
-    class InvalidTask:
-        @staticmethod
-        def train_batches(max_examples: int):
-            for size in batch_sizes:
-                yield (torch.zeros(size, 1),), torch.zeros(size, 1)
+# Model state at and after a checkpoint
 
-    with pytest.raises(AssertionError, match=message):
-        list(
-            train_events(
-                InvalidTask(),
-                nn.Linear(1, 1),
-                lr=0.1,
-                checkpoints=(3,),
-                loss=nn.functional.mse_loss,
-            )
-        )
+
+def test_checkpoint_metrics_describe_post_update_model():
+    x = torch.ones(1, 1)
+    y = torch.ones(1, 1)
+
+    task = _FixedBatches([((x,), y)] * 2)
+    model = nn.Linear(1, 1, bias=False)
+    nn.init.zeros_(model.weight)
+
+    events = fts.pipe(
+        train_events(task, model, lr=0.1, checkpoints=(1, 2), loss=nn.functional.mse_loss),
+        fts.augment(evaluate_on("val", lambda: [((x,), y)], evaluate_regression)),
+    )
+    result = fts.collect_pd(events)
+
+    with torch.inference_mode():
+        expected_rmse = torch.mean((model(x) - y) ** 2).sqrt().item()
+
+    assert result["val_rmse"].iloc[-1] == pytest.approx(expected_rmse)
 
 
 def test_checkpoint_on_minibatch_boundary_does_not_change_later_training():
-    rows = torch.arange(16, dtype=torch.float32)
-    features = torch.stack((rows, rows.remainder(3)), dim=-1)
-    labels = (torch.arange(16) % 2).float()
-
-    class DenseTask:
-        @staticmethod
-        def train_batches(max_examples: int):
-            for batch_start in range(0, max_examples, 4):
-                batch_stop = min(batch_start + 4, max_examples)
-                yield (
-                    (features[batch_start:batch_stop],),
-                    labels[batch_start:batch_stop],
-                )
-
-    def trained_parameters(
-        checkpoints: tuple[int, ...],
-    ) -> tuple[torch.Tensor, ...]:
-        with torch.random.fork_rng():
-            torch.manual_seed(11)
-            model = nn.Sequential(
-                nn.Linear(2, 1),
-                nn.Flatten(start_dim=-2, end_dim=-1),
-            )
-        list(
-            train_events(
-                DenseTask(),
-                model,
-                lr=1e-2,
-                checkpoints=checkpoints,
-                loss=BINARY_OBJECTIVE.loss,
-            )
-        )
-        return tuple(parameter.detach().clone() for parameter in model.parameters())
-
-    without_intermediate = trained_parameters((16,))
-    with_intermediate = trained_parameters((8, 16))
+    without_intermediate = _trained_parameters((16,))
+    with_intermediate = _trained_parameters((8, 16))
 
     for expected, actual in zip(without_intermediate, with_intermediate, strict=True):
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
-def test_training_time_is_cumulative_but_excludes_suspension(monkeypatch):
-    ticks = iter((0.0, 2.0, 10.0, 13.0))
-    monkeypatch.setattr("paper.training.events.perf_counter", lambda: next(ticks))
-
-    class Task:
-        @staticmethod
-        def train_batches(max_examples: int):
-            for _ in range(max_examples):
-                yield (
-                    (torch.zeros(1, 1, dtype=torch.long),),
-                    torch.zeros(1),
-                )
-
-    events = list(
+def _trained_parameters(checkpoints):
+    rows = torch.arange(16, dtype=torch.float32)
+    features = torch.stack((rows, rows.remainder(3)), dim=-1)
+    labels = (torch.arange(16) % 2).float()
+    batches = [((x,), y) for x, y in zip(features.split(4), labels.split(4), strict=True)]
+    with torch.random.fork_rng():
+        torch.manual_seed(11)
+        model = nn.Sequential(
+            nn.Linear(2, 1),
+            nn.Flatten(start_dim=-2, end_dim=-1),
+        )
+    list(
         train_events(
-            Task(),
-            SparseLinear(num_features=1, num_fields=1),
-            lr=0.1,
-            checkpoints=(1, 2),
+            _FixedBatches(batches),
+            model,
+            lr=1e-2,
+            checkpoints=checkpoints,
             loss=BINARY_OBJECTIVE.loss,
         )
     )
+    return tuple(parameter.detach().clone() for parameter in model.parameters())
 
-    assert [event["train_seconds"] for event in events] == [2.0, 5.0]
+
+# Cumulative time on each side of a yielded event
 
 
 def test_evaluation_time_is_cumulative(monkeypatch):
@@ -202,3 +167,31 @@ def test_evaluation_time_is_cumulative(monkeypatch):
 
     assert first == {"val_logloss": 0.5, "val_seconds": 2.0}
     assert second == {"val_logloss": 0.5, "val_seconds": 5.0}
+
+
+def test_training_time_is_cumulative_but_excludes_suspension(monkeypatch):
+    ticks = iter((0.0, 2.0, 10.0, 13.0))
+    monkeypatch.setattr("paper.training.events.perf_counter", lambda: next(ticks))
+
+    batch = ((torch.zeros(1, 1, dtype=torch.long),), torch.zeros(1))
+    events = list(
+        train_events(
+            _FixedBatches([batch, batch]),
+            SparseLinear(num_features=1, num_fields=1),
+            lr=0.1,
+            checkpoints=(1, 2),
+            loss=BINARY_OBJECTIVE.loss,
+        )
+    )
+
+    assert [event["train_seconds"] for event in events] == [2.0, 5.0]
+
+
+class _FixedBatches:
+    """Replay a prescribed stream, even when it violates the requested budget."""
+
+    def __init__(self, batches):
+        self.batches = batches
+
+    def train_batches(self, max_examples):
+        return iter(self.batches)

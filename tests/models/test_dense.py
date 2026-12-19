@@ -1,3 +1,7 @@
+"""Check parameter matching and the dense building blocks used in model comparisons."""
+
+from itertools import product
+
 import torch
 
 from paper.models import (
@@ -7,6 +11,31 @@ from paper.models import (
     matched_mlp_width,
     mlp_parameter_count,
 )
+
+# Matching MLP widths to a parameter budget
+
+
+def test_matched_width_uses_smaller_width_to_break_ties():
+    assert mlp_parameter_count(2, 1, 1) == 5
+    assert mlp_parameter_count(2, 2, 1) == 9
+    assert matched_mlp_width(2, 1, 7) == 1
+    assert matched_mlp_width(28, 3, 1) == 1
+
+
+def test_matched_width_agrees_with_brute_force():
+    inputs = (1, 2, 7, 28)
+    depths = (1, 2, 3, 5)
+    budgets = (1, 2, 7, 31, 100, 499)
+    for input_dim, depth, target in product(inputs, depths, budgets):
+        # In a tie the smaller width wins because it is the second sort key.
+        _, expected = min(
+            (abs(mlp_parameter_count(input_dim, width, depth) - target), width)
+            for width in range(1, target + 2)
+        )
+        assert matched_mlp_width(input_dim, depth, target) == expected
+
+
+# Seeded construction, matrix coordinates and smooth min-max predictions
 
 
 def test_make_seeded_model_is_reproducible_without_changing_the_ambient_rng():
@@ -20,6 +49,18 @@ def test_make_seeded_model_is_reproducible_without_changing_the_ambient_rng():
         first.parameters(), second.parameters(), strict=True
     ):
         torch.testing.assert_close(first_parameter, second_parameter)
+
+
+def test_symmetric_embedding_is_isometric():
+    embed = SymmetricEmbedding(4)
+    x = torch.randn(3, 4 * 5 // 2)
+
+    mat = embed(x)
+
+    assert mat.shape == (3, 4, 4)
+    assert torch.allclose(mat, mat.transpose(-1, -2))
+    torch.testing.assert_close(mat.square().sum(dim=(-2, -1)), x.square().sum(dim=-1))
+    torch.testing.assert_close(embed.pack(mat), x)
 
 
 def test_smm_smooth_minimum_of_group_maxima_and_partial_monotonicity():
@@ -45,41 +86,3 @@ def test_smm_smooth_minimum_of_group_maxima_and_partial_monotonicity():
     assert all(torch.isfinite(p.grad).all() for p in model.parameters())
     assert model.log_beta.grad.abs() > 0
     assert torch.isfinite(model(1e4 * x)).all()
-
-
-def test_symmetric_embedding_is_isometric():
-    embed = SymmetricEmbedding(4)
-    x = torch.randn(3, 4 * 5 // 2)
-
-    mat = embed(x)
-
-    assert mat.shape == (3, 4, 4)
-    assert torch.allclose(mat, mat.transpose(-1, -2))
-    torch.testing.assert_close(
-        mat.square().sum(dim=(-2, -1)), x.square().sum(dim=-1)
-    )
-    torch.testing.assert_close(embed.pack(mat), x)
-
-
-def test_matched_width_agrees_with_brute_force():
-    for input_dim in (1, 2, 7, 28):
-        for depth in (1, 2, 3, 5):
-            for target in (1, 2, 7, 31, 100, 499):
-                candidates = range(1, target + 2)
-                expected = min(
-                    candidates,
-                    key=lambda width: (
-                        abs(
-                            mlp_parameter_count(input_dim, width, depth) - target
-                        ),
-                        width,
-                    ),
-                )
-                assert matched_mlp_width(input_dim, depth, target) == expected
-
-
-def test_matched_width_uses_smaller_width_to_break_ties():
-    assert mlp_parameter_count(2, 1, 1) == 5
-    assert mlp_parameter_count(2, 2, 1) == 9
-    assert matched_mlp_width(2, 1, 7) == 1
-    assert matched_mlp_width(28, 3, 1) == 1

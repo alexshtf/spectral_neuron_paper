@@ -12,27 +12,6 @@ from .batches import BatchFactory, TrainingTask, predict_batch
 from .metrics import Evaluator, Loss
 
 
-def validate_checkpoints(values: Sequence[int], *, batch_size: int) -> None:
-    if not values or values[0] <= 0 or any(a >= b for a, b in pairwise(values)):
-        raise ValueError("checkpoints must be positive and strictly increasing")
-    if any(size % batch_size for size in values[:-1]):
-        raise ValueError("nonterminal checkpoints must be divisible by batch_size")
-
-
-def _adam_optimizers(model: nn.Module, *, lr: float) -> Iterator[torch.optim.Optimizer]:
-    sparse = {
-        layer.weight
-        for layer in model.modules()
-        if isinstance(layer, nn.Embedding) and layer.sparse
-    }
-    # Keep model order within each optimizer.
-    dense = [p for p in model.parameters() if p not in sparse]
-    if dense:
-        yield torch.optim.Adam(dense, lr=lr)
-    if sparse:
-        yield torch.optim.SparseAdam((p for p in model.parameters() if p in sparse), lr=lr)
-
-
 def train_events(
     task: TrainingTask,
     model: nn.Module,
@@ -41,7 +20,12 @@ def train_events(
     checkpoints: Sequence[int],
     loss: Loss,
 ) -> Iterator[fts.Event]:
-    """Train one continuous stream, yielding the live model after each requested update."""
+    """Yield the live model after each cumulative example budget.
+
+    One iterator and one set of optimizer states span all checkpoints.
+    step counts optimizer updates, train_size counts examples and
+    train_seconds excludes time spent evaluating suspended events.
+    """
     optimizers = tuple(_adam_optimizers(model, lr=lr))
     batches = task.train_batches(checkpoints[-1])
     step = seen = 0
@@ -69,8 +53,31 @@ def train_events(
     assert next(batches, None) is None, f"training stream yielded more than {seen} examples"
 
 
+def _adam_optimizers(model: nn.Module, *, lr: float) -> Iterator[torch.optim.Optimizer]:
+    """Route sparse embedding gradients to SparseAdam and dense gradients to Adam.
+
+    A sparse neuron can have both kinds of parameters. Both optimizers
+    step after the same backward pass.
+    """
+    sparse = {
+        layer.weight
+        for layer in model.modules()
+        if isinstance(layer, nn.Embedding) and layer.sparse
+    }
+    # Keep model order within each optimizer.
+    dense = [p for p in model.parameters() if p not in sparse]
+    if dense:
+        yield torch.optim.Adam(dense, lr=lr)
+    if sparse:
+        yield torch.optim.SparseAdam((p for p in model.parameters() if p in sparse), lr=lr)
+
+
 def evaluate_on(name: str, batches: BatchFactory, evaluate: Evaluator):
-    """Build a FitStream augmenter. Each evaluation gets a fresh pass over the split."""
+    """Build a FitStream augmenter for one named split.
+
+    Call the batch factory anew at each checkpoint. Prefix each metric
+    with the split name and accumulate evaluation time across checks.
+    """
     elapsed = 0.0
 
     def augment(event):
@@ -83,3 +90,11 @@ def evaluate_on(name: str, batches: BatchFactory, evaluate: Evaluator):
         }
 
     return augment
+
+
+def validate_checkpoints(values: Sequence[int], *, batch_size: int) -> None:
+    """Only the final budget can stop partway through a minibatch."""
+    if not values or values[0] <= 0 or any(a >= b for a, b in pairwise(values)):
+        raise ValueError("checkpoints must be positive and strictly increasing")
+    if any(size % batch_size for size in values[:-1]):
+        raise ValueError("nonterminal checkpoints must be divisible by batch_size")

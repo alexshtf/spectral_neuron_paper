@@ -1,21 +1,14 @@
-"""Symmetric matrix coordinates and shared spectral initialization."""
+"""Represent a symmetric pencil using one packed row per coefficient.
+
+init_pencil_ gives the selected eigenvalue an initial gap. The embedding
+lets a model sum coefficients in packed form and expand only the resulting
+matrix, saving work for both dense and sparse inputs.
+"""
 
 from math import isfinite, sqrt
 
 import torch
 from torch import nn
-
-
-def symmetric_size(dim: int) -> int:
-    """Number of independent entries in a symmetric matrix."""
-    return dim * (dim + 1) // 2
-
-
-def resolve_eig_idx(dim: int, eig_idx: int | None) -> int:
-    eig_idx = dim // 2 if eig_idx is None else eig_idx
-    if not 0 <= eig_idx < dim:
-        raise ValueError(f"eig_idx must be in [0, {dim}); got {eig_idx}")
-    return eig_idx
 
 
 @torch.no_grad()
@@ -43,6 +36,7 @@ def init_pencil_(
     split = len(centers) - n_monotone
     # Map [-bound, bound] to [bound/2, bound] using the same seeded draws.
     centers[split:].mul_(0.25).add_(0.75 * bound)
+
     jitter = 1 / (4 * max(5.0, init_radius) * fan_in)
     entries = feature_tril.new_empty((len(centers), dim)).uniform_(-jitter, jitter)
     entries.add_(centers[:, None])
@@ -50,14 +44,26 @@ def init_pencil_(
     feature_tril.zero_()
     feature_tril[:, embedding.diagonal] = entries
 
-    q, r = torch.linalg.qr(base_tril.new_empty((dim, dim)).normal_())
-    q = q * torch.where(r.diagonal() < 0, -1, 1)
-    spectrum = (torch.arange(dim, device=q.device) - eig_idx).sign().to(q)
-    base = (q * spectrum) @ q.mT
+    base = _rotated_intercept(base_tril, dim, eig_idx)
     base_tril.copy_(embedding.pack(base))
 
 
+def _rotated_intercept(reference: torch.Tensor, dim: int, eig_idx: int) -> torch.Tensor:
+    """Place a simple zero between the −1 and +1 eigenspaces in a random basis."""
+    q, r = torch.linalg.qr(reference.new_empty((dim, dim)).normal_())
+    q = q * torch.where(r.diagonal() < 0, -1, 1)
+    spectrum = (torch.arange(dim, device=q.device) - eig_idx).sign().to(q)
+    return (q * spectrum) @ q.mT
+
+
 class SymmetricEmbedding(nn.Module):
+    """Convert between d(d+1)/2 coordinates and a symmetric d by d matrix.
+
+    Each off-diagonal coordinate appears twice, scaled by 1/√2 so that
+    the Frobenius norm equals the vector norm. pack reverses this mapping.
+    Use lower for a Gram factor whose coordinates are raw entries.
+    """
+
     def __init__(self, dim: int):
         super().__init__()
         self.dim = dim
@@ -78,6 +84,12 @@ class SymmetricEmbedding(nn.Module):
         x = torch.where(self.diagonal, x, x * (1 / sqrt(2)))
         return x[..., self.symmetric_indices].view(*x.shape[:-1], self.dim, self.dim)
 
+    def pack(self, matrix: torch.Tensor) -> torch.Tensor:
+        """Return isometric coordinates of a symmetric matrix."""
+        i, j = self.indices
+        x = matrix[..., i, j]
+        return torch.where(self.diagonal, x, x * sqrt(2))
+
     def lower(self, x: torch.Tensor) -> torch.Tensor:
         """Embed raw lower-triangular entries, without symmetric scaling."""
         i, j = self.indices
@@ -85,8 +97,15 @@ class SymmetricEmbedding(nn.Module):
         matrix[..., i, j] = x
         return matrix
 
-    def pack(self, matrix: torch.Tensor) -> torch.Tensor:
-        """Return isometric coordinates of a symmetric matrix."""
-        i, j = self.indices
-        x = matrix[..., i, j]
-        return torch.where(self.diagonal, x, x * sqrt(2))
+
+def symmetric_size(dim: int) -> int:
+    """Number of independent entries in a symmetric matrix."""
+    return dim * (dim + 1) // 2
+
+
+def resolve_eig_idx(dim: int, eig_idx: int | None) -> int:
+    """Use a zero-based index in ascending order, defaulting to the upper median."""
+    eig_idx = dim // 2 if eig_idx is None else eig_idx
+    if not 0 <= eig_idx < dim:
+        raise ValueError(f"eig_idx must be in [0, {dim}); got {eig_idx}")
+    return eig_idx

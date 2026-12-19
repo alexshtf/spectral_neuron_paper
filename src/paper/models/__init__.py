@@ -1,4 +1,15 @@
-"""Models and parameter budgets for the spectral neuron experiments."""
+"""Scalar predictors for dense inputs and weighted sparse feature IDs.
+
+SpectralNeuron and SparseSpectralNeuron return the selected eigenvalue
+of an affine symmetric matrix. Both share the packed coordinates and
+initialization in pencil.py. Dense models can constrain the last inputs
+to have a nondecreasing effect.
+
+The dense baselines are a ReLU network and SmoothMinMax. SparseLinear
+and FactorizationMachine use one active ID per field. The helpers in
+parameters.py match model sizes and isolate random initialization so
+the comparisons can reuse seeds.
+"""
 
 from .dense import SmoothMinMax, SpectralNeuron, make_mlp
 from .parameters import (

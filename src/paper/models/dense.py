@@ -19,7 +19,7 @@ class SpectralNeuron(nn.Module):
     The selected gap stays at least 1/2 on ``|x_i| <= init_radius`` initially.
     For dim = 1 the model is affine.
 
-    Inputs have shape ``(..., num_features)``; outputs preserve the leading
+    Inputs have shape ``(..., num_features)``. Outputs preserve the leading
     shape. The selected eigenvalue can be nonsmooth at crossings during training.
     """
 
@@ -48,25 +48,17 @@ class SpectralNeuron(nn.Module):
         self.embedding = SymmetricEmbedding(dim)
         self.reset_parameters()
 
-    def reset_parameters(self) -> None:
-        init_pencil_(
-            self.base_tril,
-            self.feature_tril,
-            embedding=self.embedding,
-            eig_idx=self.eig_idx,
-            fan_in=self.num_features,
-            init_radius=self.init_radius,
-            n_monotone=self.n_monotone,
-        )
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Select the same ordered eigenvalue at every input point."""
+        return torch.linalg.eigvalsh(self.pencil(x))[..., self.eig_idx]
 
-    def _feature_coordinates(self, dtype: torch.dtype | None = None) -> torch.Tensor:
-        coordinates = self.feature_tril.to(dtype=dtype)
-        if self.n_monotone:
-            split = self.num_features - self.n_monotone
-            factor = self.embedding.lower(coordinates[split:])
-            gram = self.embedding.pack(factor @ factor.mT)
-            coordinates = torch.cat((coordinates[:split], gram))
-        return coordinates
+    def pencil(self, x: torch.Tensor) -> torch.Tensor:
+        """Evaluate the affine symmetric matrix before selecting an eigenvalue."""
+        if x.shape[-1:] != (self.num_features,):
+            raise ValueError(
+                f"expected input shape (..., {self.num_features}); got {tuple(x.shape)}"
+            )
+        return self.embedding(self.base_tril + x @ self._feature_coordinates())
 
     def coefficient_matrices(
         self, *, dtype: torch.dtype | None = None
@@ -77,16 +69,31 @@ class SpectralNeuron(nn.Module):
             self.embedding(self._feature_coordinates(dtype)),
         )
 
-    def pencil(self, x: torch.Tensor) -> torch.Tensor:
-        """Evaluate the affine symmetric matrix before selecting an eigenvalue."""
-        if x.shape[-1:] != (self.num_features,):
-            raise ValueError(
-                f"expected input shape (..., {self.num_features}); got {tuple(x.shape)}"
-            )
-        return self.embedding(self.base_tril + x @ self._feature_coordinates())
+    def _feature_coordinates(self, dtype: torch.dtype | None = None) -> torch.Tensor:
+        """Pack all coefficients so the whole pencil needs one matrix multiply.
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return torch.linalg.eigvalsh(self.pencil(x))[..., self.eig_idx]
+        Free coefficients already use symmetric coordinates. The monotone
+        tail holds raw factors, so we form each Gram matrix before packing.
+        Promote the factors first when inspecting the pencil in float64.
+        """
+        coordinates = self.feature_tril.to(dtype=dtype)
+        if self.n_monotone:
+            split = self.num_features - self.n_monotone
+            factor = self.embedding.lower(coordinates[split:])
+            gram = self.embedding.pack(factor @ factor.mT)
+            coordinates = torch.cat((coordinates[:split], gram))
+        return coordinates
+
+    def reset_parameters(self) -> None:
+        init_pencil_(
+            self.base_tril,
+            self.feature_tril,
+            embedding=self.embedding,
+            eig_idx=self.eig_idx,
+            fan_in=self.num_features,
+            init_radius=self.init_radius,
+            n_monotone=self.n_monotone,
+        )
 
 
 class SmoothMinMax(nn.Module):
@@ -123,11 +130,6 @@ class SmoothMinMax(nn.Module):
         return -torch.logsumexp(-maxima, dim=-1) / beta
 
 
-class _SqueezeLastDim(nn.Module):
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return x.squeeze(-1)
-
-
 def make_mlp(input_dim: int, width: int, depth: int) -> nn.Sequential:
     """Build a scalar ReLU network, or a linear model when depth is zero."""
     layers: list[nn.Module] = []
@@ -135,3 +137,8 @@ def make_mlp(input_dim: int, width: int, depth: int) -> nn.Sequential:
         layers.extend((nn.Linear(input_dim, width), nn.ReLU()))
         input_dim = width
     return nn.Sequential(*layers, nn.Linear(input_dim, 1), _SqueezeLastDim())
+
+
+class _SqueezeLastDim(nn.Module):
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return x.squeeze(-1)

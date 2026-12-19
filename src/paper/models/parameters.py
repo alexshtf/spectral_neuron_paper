@@ -17,20 +17,18 @@ def make_seeded_model[T: nn.Module](factory: Callable[..., T], *args, seed: int,
 
 
 def count_parameters(model: nn.Module) -> int:
+    """Count trainable scalars, including embedding rows untouched by the current batch."""
     return sum(p.numel() for p in model.parameters() if p.requires_grad)
 
 
 def spectral_parameter_count(input_dim: int, dim: int) -> int:
+    """Include the intercept and one packed matrix per input coordinate."""
     return (input_dim + 1) * symmetric_size(dim)
 
 
 def matched_fm_rank(spectral_dim: int) -> int:
-    """Match FM and spectral models by per-feature parameter width."""
+    """Reserve one scalar per feature for the linear term and use the rest as latent factors."""
     return symmetric_size(spectral_dim) - 1
-
-
-def mlp_parameter_count(input_dim: int, width: int, depth: int) -> int:
-    return (depth - 1) * width**2 + (input_dim + depth + 1) * width + 1
 
 
 def matched_mlp_width(
@@ -38,11 +36,20 @@ def matched_mlp_width(
     depth: int,
     target_parameters: int,
 ) -> int:
-    """Return the positive width closest to a target parameter count."""
+    """Choose the closest parameter budget, breaking ties toward the narrower network.
+
+    Parameter count increases with width. Only the two widths on either
+    side of the target can minimize the absolute difference.
+    """
 
     def count(width):
         return mlp_parameter_count(input_dim, width, depth)
 
-    # Count is strictly increasing and at least the width.
+    # Each hidden unit contributes at least one parameter, so the target bounds the width.
     upper = bisect_left(range(target_parameters + 1), target_parameters, lo=1, key=count)
     return min(range(max(1, upper - 1), upper + 1), key=lambda w: abs(count(w) - target_parameters))
+
+
+def mlp_parameter_count(input_dim: int, width: int, depth: int) -> int:
+    """Count weights and biases for equal-width hidden layers and one scalar output."""
+    return (depth - 1) * width**2 + (input_dim + depth + 1) * width + 1

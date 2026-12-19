@@ -1,3 +1,5 @@
+"""Check the epochs between validation scores before testing early stopping."""
+
 from dataclasses import replace
 
 import pytest
@@ -14,29 +16,29 @@ from paper.training import (
 
 
 def test_checkpoints_cover_whole_epochs_without_consuming_extra_batches():
-    # Two epochs per check, including the partial final batch. Consuming the
-    # bounded stream must not advance the optimizer past the last check.
-    def train_epochs(data):
-        seen = []
-        model = torch.nn.Sequential(torch.nn.Linear(4, 1), torch.nn.Flatten(start_dim=0))
-        model.register_forward_pre_hook(lambda _, args: seen.append(args[0]))
-        checks = epoch_checkpoints(
-            data,
-            model,
-            lr=0.01,
-            objective=REGRESSION_OBJECTIVE,
-            epochs_per_check=2,
-            max_checks=2,
-        )
-        assert not seen
-        assert [event["step"] for event in checks] == [2, 4]
-        return torch.cat(seen).reshape(4, len(data.features), 4)
-
     task = TensorTask(torch.arange(28.0).reshape(7, 4), torch.ones(7), seed=1, batch_size=3)
-    epochs = train_epochs(task)
-    torch.testing.assert_close(epochs, train_epochs(task))
+    epochs = _train_epochs(task)
+    torch.testing.assert_close(epochs, _train_epochs(task))
     for x in epochs:
         torch.testing.assert_close(x.sort(dim=0).values, task.features.sort(dim=0).values)
+
+
+def _train_epochs(data):
+    """Record every forward pass, including the partial batch at the end of each epoch."""
+    seen = []
+    model = torch.nn.Sequential(torch.nn.Linear(4, 1), torch.nn.Flatten(start_dim=0))
+    model.register_forward_pre_hook(lambda _, args: seen.append(args[0]))
+    checks = epoch_checkpoints(
+        data,
+        model,
+        lr=0.01,
+        objective=REGRESSION_OBJECTIVE,
+        epochs_per_check=2,
+        max_checks=2,
+    )
+    assert not seen
+    assert [event["step"] for event in checks] == [2, 4]
+    return torch.cat(seen).reshape(4, len(data.features), 4)
 
 
 @pytest.mark.parametrize(

@@ -1,4 +1,9 @@
-"""Objectives and batched evaluation for classification and regression."""
+"""Define training losses and the metrics used for selection and reporting.
+
+Batched evaluators sum errors over observations before dividing, so
+a short final batch has its proper weight. The objectives at the end
+of the module pair each loss with its validation and test metrics.
+"""
 
 from collections.abc import Callable, Iterable
 from contextlib import contextmanager
@@ -15,22 +20,20 @@ type Loss = Callable[[torch.Tensor, torch.Tensor], torch.Tensor]
 type Evaluator = Callable[[nn.Module, Iterable[Batch]], dict[str, float]]
 
 
-@contextmanager
-def evaluating(model: nn.Module):
-    """Temporarily disable training behavior and gradient tracking."""
-    modes = [(module, module.training) for module in model.modules()]
-    model.eval()
-    try:
-        with torch.inference_mode():
-            yield
-    finally:
-        for module, training in modes:
-            module.training = training
+@dataclass(frozen=True)
+class Objective:
+    """Specify the differentiable loss, both scoring passes and the key to minimize."""
+
+    loss: Loss
+    validation: Evaluator
+    test: Evaluator
+    validation_metric: str
 
 
 def evaluate_binary(
     model: nn.Module, batches: Iterable[Batch], *, include_brier: bool = True
 ) -> dict[str, float]:
+    """Score logits by mean log loss and optionally the Brier score of the probabilities."""
     logloss = brier = 0.0
     count = 0
     with evaluating(model):
@@ -46,11 +49,8 @@ def evaluate_binary(
     return metrics
 
 
-def rmse(predictions: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
-    return F.mse_loss(predictions, labels).sqrt()
-
-
 def evaluate_regression(model: nn.Module, batches: Iterable[Batch]) -> dict[str, float]:
+    """Compute a single RMSE over all targets in the split."""
     squared_error = torch.zeros(())
     count = 0
     with evaluating(model):
@@ -61,12 +61,22 @@ def evaluate_regression(model: nn.Module, batches: Iterable[Batch]) -> dict[str,
         return {"rmse": (squared_error / count).sqrt().item()}
 
 
-@dataclass(frozen=True)
-class Objective:
-    loss: Loss
-    validation: Evaluator
-    test: Evaluator
-    validation_metric: str
+def rmse(predictions: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+    """Score a complete in-memory tensor pair for FitStream's evaluate augmenter."""
+    return F.mse_loss(predictions, labels).sqrt()
+
+
+@contextmanager
+def evaluating(model: nn.Module):
+    """Run inference and then restore the training flag of every submodule."""
+    modes = [(module, module.training) for module in model.modules()]
+    model.eval()
+    try:
+        with torch.inference_mode():
+            yield
+    finally:
+        for module, training in modes:
+            module.training = training
 
 
 BINARY_OBJECTIVE = Objective(
