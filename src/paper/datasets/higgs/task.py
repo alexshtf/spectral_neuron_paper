@@ -49,7 +49,7 @@ class HiggsTask:
             x = np.array(features[rows], copy=True)
             x -= mean
             x /= scale
-            yield (torch.from_numpy(x),), torch.from_numpy(labels[rows].astype(np.float32))
+            yield torch.from_numpy(x), torch.from_numpy(labels[rows].astype(np.float32))
 
     @cached_property
     def arrays(self):

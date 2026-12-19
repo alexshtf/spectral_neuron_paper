@@ -51,7 +51,7 @@ def test_binary_models_use_adam_and_sparse_adam():
     ],
 )
 def test_trainer_asserts_actual_example_count(batch_sizes, message):
-    batches = [((torch.zeros(n, 1),), torch.zeros(n, 1)) for n in batch_sizes]
+    batches = [(torch.zeros(n, 1), torch.zeros(n, 1)) for n in batch_sizes]
 
     with pytest.raises(AssertionError, match=message):
         list(
@@ -77,10 +77,8 @@ def test_training_consumes_each_nested_prefix_once():
                 rows = list(range(batch_start, min(batch_start + 2, max_examples)))
                 seen.extend(rows)
                 yield (
-                    (
-                        torch.zeros(len(rows), 1, dtype=torch.long),
-                        torch.ones(len(rows), 1),
-                    ),
+                    torch.zeros(len(rows), 1, dtype=torch.long),
+                    torch.ones(len(rows), 1),
                     torch.zeros(len(rows)),
                 )
 
@@ -112,13 +110,13 @@ def test_checkpoint_metrics_describe_post_update_model():
     x = torch.ones(1, 1)
     y = torch.ones(1, 1)
 
-    task = _FixedBatches([((x,), y)] * 2)
+    task = _FixedBatches([(x, y)] * 2)
     model = nn.Linear(1, 1, bias=False)
     nn.init.zeros_(model.weight)
 
     events = fts.pipe(
         train_events(task, model, lr=0.1, checkpoints=(1, 2), loss=nn.functional.mse_loss),
-        fts.augment(evaluate_on("val", lambda: [((x,), y)], evaluate_regression)),
+        fts.augment(evaluate_on("val", lambda: [(x, y)], evaluate_regression)),
     )
     result = fts.collect_pd(events)
 
@@ -140,7 +138,7 @@ def _trained_parameters(checkpoints):
     rows = torch.arange(16, dtype=torch.float32)
     features = torch.stack((rows, rows.remainder(3)), dim=-1)
     labels = (torch.arange(16) % 2).float()
-    batches = [((x,), y) for x, y in zip(features.split(4), labels.split(4), strict=True)]
+    batches = fts.iter_batches(features, labels, batch_size=4, shuffle=False)
     with torch.random.fork_rng():
         torch.manual_seed(11)
         model = nn.Sequential(
@@ -178,7 +176,7 @@ def test_training_time_is_cumulative_but_excludes_suspension(monkeypatch):
     ticks = iter((0.0, 2.0, 10.0, 13.0))
     monkeypatch.setattr("paper.training.events.perf_counter", lambda: next(ticks))
 
-    batch = ((torch.zeros(1, 1, dtype=torch.long),), torch.zeros(1))
+    batch = (torch.zeros(1, 1, dtype=torch.long), torch.zeros(1))
     events = list(
         train_events(
             _FixedBatches([batch, batch]),

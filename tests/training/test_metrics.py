@@ -14,12 +14,12 @@ def test_evaluation_restores_model_mode(training):
     y = torch.zeros(2)
 
     model.train(training)
-    evaluate_binary(model, [((x.long(), x), y)])
+    evaluate_binary(model, [(x.long(), x, y)])
     assert model.modes.pop() is False
     assert model.training is training
 
     model.train(training)
-    evaluate_regression(model, [((x,), y)])
+    evaluate_regression(model, [(x, y)])
     assert model.modes.pop() is False
     assert model.training is training
 
@@ -27,8 +27,8 @@ def test_evaluation_restores_model_mode(training):
 def test_regression_metrics_are_global_over_uneven_batches():
     model = ModeRecorder()
     batches = [
-        ((torch.zeros(1, 1),), torch.tensor([3.0])),
-        ((torch.zeros(3, 1),), torch.tensor([4.0, 0.0, 0.0])),
+        (torch.zeros(1, 1), torch.tensor([3.0])),
+        (torch.zeros(3, 1), torch.tensor([4.0, 0.0, 0.0])),
     ]
 
     metrics = evaluate_regression(model, batches)

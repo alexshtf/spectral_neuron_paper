@@ -181,8 +181,8 @@ def test_criteo_task_respects_holdout_boundaries(encoded_variants):
     _, data = variants["bucket"]
     task = CriteoTask(data, corpus.shuffled_epochs(7), batch_size=4)
 
-    val_labels = np.concatenate([labels.numpy() for _, labels in task.val_batches()])
-    test_labels = np.concatenate([labels.numpy() for _, labels in task.test_batches()])
+    val_labels = np.concatenate([labels.numpy() for *_, labels in task.val_batches()])
+    test_labels = np.concatenate([labels.numpy() for *_, labels in task.test_batches()])
     labels = corpus.labels()
     np.testing.assert_array_equal(val_labels, labels[corpus.train_stop : corpus.val_stop])
     np.testing.assert_array_equal(test_labels, labels[corpus.val_stop :])
@@ -200,13 +200,13 @@ def test_criteo_task_gathers_shuffled_training_batches(encoded_variants):
         task = CriteoTask(data, order, batch_size)
         expected = load_encoded(data.train_path)
         batches = list(task.train_batches(train_size))
-        ids = np.concatenate([inputs[0].numpy() for inputs, _ in batches])
-        labels = np.concatenate([labels.numpy() for _, labels in batches])
+        ids = np.concatenate([ids.numpy() for ids, *_ in batches])
+        labels = np.concatenate([labels.numpy() for *_, labels in batches])
         assert ids.dtype == np.int32
 
         weights = expected_weights = None
         if expected.feature_values is not None:
-            weights = np.concatenate([inputs[1].numpy() for inputs, _ in batches])
+            weights = np.concatenate([weights.numpy() for _, weights, _ in batches])
             expected_weights = expected.feature_values[expected_rows]
         expected_ids = _global_ids(expected.feature_ids[expected_rows], data.field_offsets)
         _assert_arrays(

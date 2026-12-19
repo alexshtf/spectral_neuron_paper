@@ -146,7 +146,7 @@ class RainfallTask:
                 log_mm = torch.empty(size).uniform_(LOG_MIN, LOG_MAX, generator=rng)
                 threshold = threshold_feature(log_mm)
                 inputs = torch.cat((x[:size], threshold[:, None]), dim=1)
-                yield (inputs,), (depth[:size] >= log_mm.exp()).float()
+                yield inputs, (depth[:size] >= log_mm.exp()).float()
                 remaining -= size
                 if not remaining:
                     return
@@ -186,7 +186,7 @@ class QueryGrid:
     def evaluate(self, model: nn.Module) -> dict[str, float]:
         """Return log loss, the Brier score and measures of departures from monotonicity."""
         with evaluating(model):
-            logits = torch.cat([model(x) for (x,), _ in self.batches()]).view_as(self.labels)
+            logits = torch.cat([model(x) for x, _ in self.batches()]).view_as(self.labels)
         probabilities = logits.sigmoid()
         metrics = {
             "test_logloss": nn.functional.binary_cross_entropy_with_logits(
@@ -223,13 +223,12 @@ class QueryGrid:
 
     def batches(self) -> Iterator[Batch]:
         """Yield the grid in row order, varying the threshold fastest."""
-        for x, y in fts.iter_batches(
+        return fts.iter_batches(
             self.features.flatten(0, 1),
             self.labels.flatten(),
             batch_size=8192,
             shuffle=False,
-        ):
-            yield (x,), y
+        )
 
 
 def threshold_feature(log_mm: torch.Tensor) -> torch.Tensor:

@@ -58,8 +58,8 @@ def test_training_inputs_match_across_noise_levels():
     noisy = _identity_task(0.1).train_batches(12)
 
     for _ in range(3):
-        (x_noiseless,), _ = next(noiseless)
-        (x_noisy,), _ = next(noisy)
+        x_noiseless, _ = next(noiseless)
+        x_noisy, _ = next(noisy)
         torch.testing.assert_close(x_noiseless, x_noisy)
 
 
@@ -107,7 +107,7 @@ def test_prepared_training_data_matches_seeded_minibatch_stream(
     batches = list(task.train_batches(11))
     rng = np.random.default_rng(3)
     assert [len(y) for _, y in batches] == [4, 4, 3]
-    for (x,), y in batches:
+    for x, y in batches:
         expected_x = rng.uniform(-4, 4, size=(len(y), task.input_dim))
         expected_y = target(expected_x) + rng.normal(0, noise_std, size=len(y))
         torch.testing.assert_close(x, torch.as_tensor(expected_x, dtype=x.dtype), rtol=0, atol=0)

@@ -88,7 +88,7 @@ class _RecordingTask:
     """A task that records how many examples the model has seen at each evaluation."""
 
     def __init__(self):
-        self.batch = (torch.zeros(1, 1),), torch.zeros(1, 1)
+        self.batch = torch.zeros(1, 1), torch.zeros(1, 1)
         self.seen = []
         self.calls = []
 

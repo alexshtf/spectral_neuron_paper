@@ -125,5 +125,4 @@ class PowerHoldout:
         return {"test_rmse": evaluate_regression(model, self.batches())["rmse"]}
 
     def batches(self) -> Iterator[Batch]:
-        for x, y in fts.iter_batches(self.features, self.targets, batch_size=8192, shuffle=False):
-            yield (x,), y
+        return fts.iter_batches(self.features, self.targets, batch_size=8192, shuffle=False)

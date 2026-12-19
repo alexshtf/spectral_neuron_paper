@@ -98,7 +98,7 @@ def test_dim_one_reference_has_one_unit_ratio_per_row_and_restores_model():
 
     results = deviation_histograms(
         model,
-        [((features,), labels)],
+        [(features, labels)],
         noise_level=0.5,
         magnitude_bins=4,
         ratio_bins=100,
@@ -132,7 +132,7 @@ def test_uniform_perturbations_use_both_signs():
 
     results = deviation_histograms(
         model,
-        [((features,), labels)],
+        [(features, labels)],
         noise_level=1.0,
         magnitude_bins=1,
         ratio_bins=2,
@@ -179,7 +179,7 @@ def test_histograms_do_not_depend_on_test_batch_partition():
 
     whole = deviation_histograms(
         model,
-        [((features,), labels)],
+        [(features, labels)],
         noise_level=0.25,
         magnitude_bins=4,
         ratio_bins=20,
@@ -187,8 +187,8 @@ def test_histograms_do_not_depend_on_test_batch_partition():
     split = deviation_histograms(
         model,
         [
-            ((features[:2],), labels[:2]),
-            ((features[2:],), labels[2:]),
+            (features[:2], labels[:2]),
+            (features[2:], labels[2:]),
         ],
         noise_level=0.25,
         magnitude_bins=4,

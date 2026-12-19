@@ -202,8 +202,7 @@ def test_task_emits_sorted_training_batches_without_mutating_order(tmp_path):
 
     batches = list(task.train_batches(5))
 
-    assert all(len(model_inputs) == 1 for model_inputs, _ in batches)
-    actual_features = np.concatenate([model_inputs[0].numpy() for model_inputs, _ in batches])
+    actual_features = np.concatenate([x.numpy() for x, _ in batches])
     actual_labels = np.concatenate([labels.numpy() for _, labels in batches])
     expected_rows = np.concatenate([np.sort(original_order[:3]), np.sort(original_order[3:5])])
     expected_features = values[expected_rows, 1:].astype(np.float32)
@@ -212,7 +211,7 @@ def test_task_emits_sorted_training_batches_without_mutating_order(tmp_path):
     np.testing.assert_allclose(actual_features, expected_features)
     np.testing.assert_array_equal(actual_labels, values[expected_rows, 0])
     np.testing.assert_array_equal(order, original_order)
-    assert all(tensor.dtype == torch.float32 for tensor in (batches[0][0][0], batches[0][1]))
+    assert all(tensor.dtype == torch.float32 for tensor in batches[0])
 
 
 def test_task_globally_batches_across_shuffled_pass_boundaries(tmp_path):
@@ -244,7 +243,7 @@ def test_task_drops_open_memmaps_when_pickled(tmp_path):
     restored = pickle.loads(pickle.dumps(task))
 
     assert "arrays" not in vars(restored)
-    assert next(restored.val_batches())[0][0].shape == (2, NUM_FEATURES)
+    assert next(restored.val_batches())[0].shape == (2, NUM_FEATURES)
 
 
 # Small CSV inputs

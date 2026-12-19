@@ -67,7 +67,7 @@ def test_station_subsets_queries_and_training_only_scaling(rainfall_data):
 
     batches = list(task.train_batches(24))
     torch.testing.assert_close(batches, list(other.train_batches(24)))
-    x = torch.cat([inputs for (inputs,), _ in batches])
+    x = torch.cat([inputs for inputs, _ in batches])
     assert not torch.equal(x[:12, -1].sort().values, x[12:, -1].sort().values)
 
 

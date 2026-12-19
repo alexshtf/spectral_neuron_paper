@@ -55,10 +55,10 @@ class CriteoTask:
         """Convert each field's IDs to 32-bit indices into the shared embedding table."""
         ids = np.asarray(split.feature_ids[rows], dtype=np.int32)
         ids += self.offsets
-        inputs = (torch.from_numpy(ids),)
-        if split.feature_values is not None:
-            inputs += (torch.from_numpy(split.feature_values[rows]),)
-        return inputs, torch.from_numpy(split.labels[rows].astype(np.float32))
+        labels = torch.from_numpy(split.labels[rows].astype(np.float32))
+        if split.feature_values is None:
+            return torch.from_numpy(ids), labels
+        return torch.from_numpy(ids), torch.from_numpy(split.feature_values[rows]), labels
 
     @cached_property
     def holdout(self) -> EncodedSplit:

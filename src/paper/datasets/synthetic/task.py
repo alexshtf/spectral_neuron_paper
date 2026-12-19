@@ -107,8 +107,7 @@ class SyntheticTask:
         training on new observations, keep consuming the same iterator.
         """
         x, y = self._sample_training_data(max_examples)
-        for xb, yb in fts.iter_batches(x, y, batch_size=self.batch_size, shuffle=False):
-            yield (xb,), yb
+        return fts.iter_batches(x, y, batch_size=self.batch_size, shuffle=False)
 
     def _sample_training_data(self, max_examples: int) -> tuple[torch.Tensor, torch.Tensor]:
         """Generate the input and response tensors for one training run.

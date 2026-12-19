@@ -235,7 +235,7 @@ def deviation_histograms(
         histogram = DeviationHistogram(
             len(matrices), magnitude_bins, ratio_bins, noise_level=noise_level, device=base.device
         )
-        for (features,), _ in batches:
+        for features, _ in batches:
             features = features.to(base)
             pencils = base + torch.einsum("...i,ijk->...jk", features, matrices)
             logits = torch.linalg.eigvalsh(pencils)[..., model.eig_idx]
