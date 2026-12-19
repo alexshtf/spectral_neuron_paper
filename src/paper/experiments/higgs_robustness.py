@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 import torch
 
+from paper.corpus import default_cache_dir
 from paper.experiments.higgs_scaling import (
     OPTIMIZER,
     PROFILES,
@@ -34,7 +35,6 @@ from paper.higgs import (
     NUM_FEATURES,
     OFFICIAL_LAYOUT,
     HiggsLayout,
-    default_cache_dir,
     prepare_corpus,
 )
 from paper.models import SPECTRAL_MODEL, KthEigvalMonotone

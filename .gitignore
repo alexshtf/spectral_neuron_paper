@@ -9,5 +9,5 @@ build/
 dist/
 
 # Local dataset caches
-.*.cache-v*/
+.*.cache*/
 local-runs/

@@ -9,12 +9,12 @@ import pandas as pd
 import torch
 from torch import nn
 
+from paper.corpus import default_cache_dir
 from paper.criteo import (
     NUM_FIELDS,
     CriteoTask,
     EncodedData,
     PreprocessingKind,
-    default_cache_dir,
     fit_preprocessors,
     prepare_corpus,
     prepare_encoded_data,

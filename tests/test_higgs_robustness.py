@@ -21,12 +21,11 @@ from paper.experiments.higgs_robustness import (
 )
 from paper.experiments.higgs_scaling import (
     RESULT_SCHEMA,
-    HiggsModelSpec,
     Profile,
     SeedGrid,
     spectral_parameter_count,
 )
-from paper.higgs import FEATURE_NAMES, NUM_FEATURES, HiggsLayout, default_cache_dir
+from paper.higgs import FEATURE_NAMES, NUM_FEATURES, HiggsLayout
 from paper.models import SPECTRAL_MODEL, KthEigvalMonotone
 
 
@@ -441,4 +440,3 @@ def test_cli_and_default_path_include_the_noise_level():
     assert default_result_path("full", 0.25).name == (
         "higgs_robustness_full_noise_0p25_repeated_shuffle.csv.zst"
     )
-    assert default_cache_dir(Path("HIGGS.csv")).name == ".HIGGS.csv.cache-v1"

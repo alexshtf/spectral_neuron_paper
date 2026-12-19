@@ -1,26 +1,27 @@
-import json
-import sys
-import tempfile
 from collections.abc import Iterator
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
+from functools import cached_property
 from pathlib import Path
-from typing import Any, TextIO
+from typing import TextIO
 
 import numpy as np
 import pandas as pd
 import torch
-from tqdm import tqdm
 
-from paper.compression import open_dataset_file
-from paper.shuffling import ShuffledEpochs
+from paper.corpus import (
+    LABELS_FILE,
+    METADATA_FILE,
+    Corpus,
+    Progress,
+    open_dataset_file,
+    read_metadata,
+    write_corpus,
+)
+from paper.shuffling import batch_slices
 from paper.tasks import Batch
 
-
 NUM_FEATURES = 28
-CACHE_VERSION = 1
 FEATURES_FILE = "features.dat"
-LABELS_FILE = "labels.dat"
-METADATA_FILE = "metadata.json"
 
 FEATURE_NAMES = (
     "lepton pT",
@@ -52,11 +53,6 @@ FEATURE_NAMES = (
     "m(wbb)",
     "m(wwbb)",
 )
-
-
-def default_cache_dir(raw_path: Path) -> Path:
-    raw_path = Path(raw_path)
-    return raw_path.with_name(f".{raw_path.name}.cache-v{CACHE_VERSION}")
 
 
 @dataclass(frozen=True)
@@ -109,105 +105,60 @@ def prepare_corpus(
     progress_file: TextIO | None = None,
 ) -> "HiggsCorpus":
     """Convert the CSV to memory-mapped arrays, trusting an existing cache."""
-    raw_path = Path(raw_path)
-    cache_dir = Path(cache_dir)
+    report = Progress(progress, progress_file)
     cache_dir.mkdir(parents=True, exist_ok=True)
-    metadata_path = cache_dir / METADATA_FILE
-    if metadata_path.exists():
+    if (cache_dir / METADATA_FILE).exists():
         corpus = HiggsCorpus.open(cache_dir, layout=layout)
-        if progress:
-            tqdm.write(
-                f"HIGGS corpus: {corpus.rows:,} rows (cached)",
-                file=sys.stderr if progress_file is None else progress_file,
-            )
+        report.cached("HIGGS corpus", corpus.rows)
         return corpus
 
-    with tempfile.TemporaryDirectory(prefix=".corpus-", dir=cache_dir) as tmp:
-        temporary = Path(tmp)
-        feature_path = temporary / FEATURES_FILE
-        label_path = temporary / LABELS_FILE
-        rows = 0
-        count = 0
-        mean = np.zeros(NUM_FEATURES, dtype=np.float64)
-        squared_deviations = np.zeros(NUM_FEATURES, dtype=np.float64)
+    rows = count = 0
+    mean = np.zeros(NUM_FEATURES)
+    squared_deviations = np.zeros(NUM_FEATURES)
+    with (
+        write_corpus(cache_dir, FEATURES_FILE, LABELS_FILE) as (features, labels, metadata),
+        open_dataset_file(raw_path) as source,
+        report.rows("Preparing HIGGS corpus", layout.rows) as bar,
+    ):
+        for chunk in pd.read_csv(source, header=None, dtype=np.float32, chunksize=chunk_size):
+            if chunk.shape[1] != NUM_FEATURES + 1:
+                raise ValueError(f"expected {NUM_FEATURES + 1} columns; got {chunk.shape[1]}")
+            if rows + len(chunk) > layout.rows:
+                raise ValueError(f"expected {layout.rows:,} rows; input has more")
+            values = chunk.to_numpy()
+            x, y = values[:, 1:], values[:, 0]
+            if not np.isfinite(x).all():
+                raise ValueError("HIGGS features must all be finite")
+            if not ((y == 0) | (y == 1)).all():
+                raise ValueError("HIGGS labels must be binary")
 
-        with (
-            open_dataset_file(raw_path) as raw_file,
-            feature_path.open("wb") as feature_file,
-            label_path.open("wb") as label_file,
-        ):
-            chunks = pd.read_csv(
-                raw_file,
-                header=None,
-                dtype=np.float32,
-                chunksize=chunk_size,
-            )
-            progress_bar = tqdm(
-                total=layout.rows,
-                desc="Preparing HIGGS corpus",
-                unit="rows",
-                unit_scale=True,
-                disable=not progress,
-                file=progress_file,
-                dynamic_ncols=True,
-            )
-            with progress_bar:
-                for chunk in chunks:
-                    if chunk.shape[1] != NUM_FEATURES + 1:
-                        raise ValueError(
-                            f"expected {NUM_FEATURES + 1} columns; got {chunk.shape[1]}"
-                        )
-                    stop = rows + len(chunk)
-                    if stop > layout.rows:
-                        raise ValueError(
-                            f"expected {layout.rows:,} rows; input has more"
-                        )
-
-                    values = chunk.to_numpy(dtype=np.float32, copy=False)
-                    batch_labels = values[:, 0]
-                    batch_features = values[:, 1:]
-                    if not np.isfinite(batch_features).all():
-                        raise ValueError("HIGGS features must all be finite")
-                    if not ((batch_labels == 0.0) | (batch_labels == 1.0)).all():
-                        raise ValueError("HIGGS labels must be binary")
-
-                    batch_features.tofile(feature_file)
-                    batch_labels.astype(np.uint8, copy=False).tofile(label_file)
-                    training_rows = max(0, min(stop, layout.train_stop) - rows)
-                    if training_rows > 0:
-                        count, mean, squared_deviations = _combine_moments(
-                            count,
-                            mean,
-                            squared_deviations,
-                            batch_features[:training_rows],
-                        )
-                    rows = stop
-                    progress_bar.update(len(chunk))
+            x.tofile(features)
+            y.astype(np.uint8).tofile(labels)
+            if rows < layout.train_stop:
+                count, mean, squared_deviations = _combine_moments(
+                    count,
+                    mean,
+                    squared_deviations,
+                    x[: layout.train_stop - rows],
+                )
+            rows += len(chunk)
+            bar.update(len(chunk))
 
         if rows != layout.rows:
             raise ValueError(f"expected {layout.rows:,} rows; got {rows:,}")
-
-        variance = np.maximum(squared_deviations / count, 0.0)
-        scale = np.sqrt(variance)
-        scale[scale == 0.0] = 1.0
-
-        feature_path.replace(cache_dir / FEATURES_FILE)
-        label_path.replace(cache_dir / LABELS_FILE)
-        metadata = {
-            "version": CACHE_VERSION,
-            "layout": asdict(layout),
-            "feature_mean": mean.tolist(),
-            "feature_scale": scale.tolist(),
-        }
-        metadata_tmp = temporary / METADATA_FILE
-        metadata_tmp.write_text(json.dumps(metadata, sort_keys=True))
-        metadata_tmp.replace(metadata_path)
+        scale = np.sqrt(squared_deviations / count)
+        scale[scale == 0] = 1
+        metadata.update(
+            layout=asdict(layout),
+            feature_mean=mean.tolist(),
+            feature_scale=scale.tolist(),
+        )
 
     return HiggsCorpus.open(cache_dir, layout=layout)
 
 
 @dataclass(frozen=True)
-class HiggsCorpus:
+class HiggsCorpus(Corpus):
     cache_dir: Path
     layout: HiggsLayout
     feature_mean: tuple[float, ...]
@@ -221,19 +172,10 @@ class HiggsCorpus:
         layout: HiggsLayout | None = None,
     ) -> "HiggsCorpus":
         cache_dir = Path(cache_dir)
-        metadata = json.loads((cache_dir / METADATA_FILE).read_text())
-        version = metadata.get("version")
-        if version != CACHE_VERSION:
-            raise ValueError(
-                f"{cache_dir} uses HIGGS cache version {version}; "
-                f"expected {CACHE_VERSION}"
-            )
-
+        metadata = read_metadata(cache_dir)
         cached_layout = HiggsLayout(**metadata["layout"])
         if layout is not None and cached_layout != layout:
-            raise ValueError(
-                f"cached HIGGS layout {cached_layout} does not match {layout}"
-            )
+            raise ValueError(f"cached HIGGS layout {cached_layout} does not match {layout}")
 
         return cls(
             cache_dir=cache_dir,
@@ -255,85 +197,44 @@ class HiggsCorpus:
         return self.layout.val_stop
 
     def features(self) -> np.memmap:
-        return np.memmap(
-            self.cache_dir / FEATURES_FILE,
-            mode="r",
-            dtype=np.float32,
-            shape=(self.rows, NUM_FEATURES),
-        )
-
-    def labels(self) -> np.memmap:
-        return np.memmap(
-            self.cache_dir / LABELS_FILE,
-            mode="r",
-            dtype=np.uint8,
-            shape=(self.rows,),
-        )
-
-    def shuffled_epochs(self, seed: int) -> ShuffledEpochs:
-        return ShuffledEpochs(self.cache_dir, self.train_stop, seed)
+        return self._memmap(FEATURES_FILE, np.float32, NUM_FEATURES)
 
 
-@dataclass
+@dataclass(frozen=True)
 class HiggsTask:
     corpus: HiggsCorpus
     data_seed: int
     batch_size: int
-    _shuffled_epochs: ShuffledEpochs = field(init=False, repr=False)
-    _mean: np.ndarray = field(init=False, repr=False)
-    _scale: np.ndarray = field(init=False, repr=False)
-    _arrays_cache: tuple[np.memmap, np.memmap] | None = field(
-        init=False,
-        default=None,
-        repr=False,
-    )
 
-    def __post_init__(self) -> None:
-        self._shuffled_epochs = self.corpus.shuffled_epochs(self.data_seed)
-        self._mean = np.asarray(self.corpus.feature_mean, dtype=np.float32)
-        self._scale = np.asarray(self.corpus.feature_scale, dtype=np.float32)
+    def __reduce__(self):
+        # Reopen memory maps in the receiving process.
+        return type(self), (self.corpus, self.data_seed, self.batch_size)
 
-    def __getstate__(self) -> dict[str, Any]:
-        state = vars(self).copy()
-        state["_arrays_cache"] = None
-        return state
+    @cached_property
+    def arrays(self):
+        return self.corpus.features(), self.corpus.labels()
+
+    @cached_property
+    def normalization(self):
+        return np.asarray((self.corpus.feature_mean, self.corpus.feature_scale), dtype=np.float32)
 
     def train_batches(self, max_examples: int) -> Iterator[Batch]:
-        features, labels = self._arrays()
-        for rows in self._shuffled_epochs.batches(max_examples, self.batch_size):
-            yield self._batch(features, labels, rows)
+        order = self.corpus.shuffled_epochs(self.data_seed)
+        return self._batches(order.batches(max_examples, self.batch_size))
 
     def val_batches(self) -> Iterator[Batch]:
-        yield from self._sequential_batches(
-            self.corpus.train_stop,
-            self.corpus.val_stop,
+        return self._batches(
+            batch_slices(self.corpus.train_stop, self.corpus.val_stop, self.batch_size)
         )
 
     def test_batches(self) -> Iterator[Batch]:
-        yield from self._sequential_batches(
-            self.corpus.val_stop,
-            self.corpus.rows,
-        )
+        return self._batches(batch_slices(self.corpus.val_stop, self.corpus.rows, self.batch_size))
 
-    def _arrays(self) -> tuple[np.memmap, np.memmap]:
-        if self._arrays_cache is None:
-            self._arrays_cache = (self.corpus.features(), self.corpus.labels())
-        return self._arrays_cache
-
-    def _sequential_batches(self, start: int, stop: int) -> Iterator[Batch]:
-        features, labels = self._arrays()
-        for batch_start in range(start, stop, self.batch_size):
-            batch_stop = min(batch_start + self.batch_size, stop)
-            yield self._batch(features, labels, slice(batch_start, batch_stop))
-
-    def _batch(
-        self,
-        features: np.memmap,
-        labels: np.memmap,
-        rows: slice | np.ndarray,
-    ) -> Batch:
-        batch_features = np.array(features[rows], dtype=np.float32, copy=True)
-        batch_features -= self._mean
-        batch_features /= self._scale
-        batch_labels = np.array(labels[rows], dtype=np.float32, copy=True)
-        return ((torch.from_numpy(batch_features),), torch.from_numpy(batch_labels))
+    def _batches(self, indices) -> Iterator[Batch]:
+        features, labels = self.arrays
+        mean, scale = self.normalization
+        for rows in indices:
+            x = np.array(features[rows], copy=True)
+            x -= mean
+            x /= scale
+            yield (torch.from_numpy(x),), torch.from_numpy(labels[rows].astype(np.float32))

@@ -20,8 +20,8 @@ def test_shuffled_epochs_are_successive_full_permutations(tmp_path: Path):
     paths = shuffled.prepare(3)
     orders = tuple(np.load(path, allow_pickle=False) for path in paths)
 
-    legacy = np.random.default_rng(7).permutation(101).astype(np.uint32)
-    np.testing.assert_array_equal(orders[0], legacy)
+    first_epoch = np.random.default_rng(7).permutation(101).astype(np.uint32)
+    np.testing.assert_array_equal(orders[0], first_epoch)
     for actual, expected in zip(
         orders, _successive_orders(101, seed=7, passes=3), strict=True
     ):

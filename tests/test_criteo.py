@@ -3,6 +3,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from criteo_test_data import write_tiny_criteo
 
 from paper.criteo import (
     MISSING_NUMERIC,
@@ -12,14 +13,12 @@ from paper.criteo import (
     CriteoTask,
     HybridPreprocessor,
     _bucket_numeric,
-    default_cache_dir,
     fit_preprocessors,
     load_encoded,
     load_preprocessor,
     prepare_corpus,
     prepare_encoded_data,
 )
-from criteo_test_data import write_tiny_criteo
 
 
 def _compress_zstd(path: Path) -> Path:
@@ -27,12 +26,6 @@ def _compress_zstd(path: Path) -> Path:
     compressed.write_bytes(zstd.compress(path.read_bytes(), level=3))
     path.unlink()
     return compressed
-
-
-def test_default_cache_dir_tracks_the_corpus_cache_version(monkeypatch):
-    monkeypatch.setattr("paper.criteo.CACHE_VERSION", 7)
-
-    assert default_cache_dir(Path("train.txt")).name == ".train.txt.cache-v7"
 
 
 def _categorical_vocabularies() -> tuple[np.ndarray, ...]:

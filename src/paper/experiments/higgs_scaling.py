@@ -10,6 +10,7 @@ import pandas as pd
 import torch
 from torch import nn
 
+from paper.corpus import default_cache_dir
 from paper.experiments import scaling
 from paper.experiments.results import DEFAULT_RUNS_DIR, WRITE_MODES, write_csv
 from paper.experiments.scaling import (
@@ -27,7 +28,6 @@ from paper.higgs import (
     HiggsCorpus,
     HiggsLayout,
     HiggsTask,
-    default_cache_dir,
     prepare_corpus,
 )
 from paper.models import SPECTRAL_MODEL, KthEigvalMonotone, make_seeded_model

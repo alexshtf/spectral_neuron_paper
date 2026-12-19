@@ -18,7 +18,6 @@ from paper.higgs import (
     prepare_corpus,
 )
 
-
 TINY_LAYOUT = HiggsLayout(rows=12, train_stop=8, val_stop=10)
 
 
@@ -248,7 +247,6 @@ def test_task_globally_batches_across_shuffled_pass_boundaries(tmp_path):
 
     boundary_rows = np.sort(np.concatenate((orders[0][6:8], orders[1][:1])))
     np.testing.assert_array_equal(actual_labels[2], values[boundary_rows, 0])
-    assert {path.parent.name for path in paths} == {"shuffle-v1"}
     assert (cache_dir / METADATA_FILE).read_bytes() == metadata
 
 
@@ -274,5 +272,5 @@ def test_task_drops_open_memmaps_when_pickled(tmp_path):
 
     restored = pickle.loads(pickle.dumps(task))
 
-    assert restored._arrays_cache is None
+    assert "arrays" not in vars(restored)
     assert next(restored.val_batches())[0][0].shape == (2, NUM_FEATURES)

@@ -169,8 +169,8 @@ def test_variant_run_uses_only_its_preprocessor(tmp_path):
     )
 
     assert set(raw["model"]) == {"linear-continuous"}
-    assert len(list(cache_dir.glob("preprocessor-v*_*.pkl.zstd"))) == 1
-    assert len(list((cache_dir / "encoded-v4").iterdir())) == 1
+    [preprocessor] = cache_dir.glob("*/preprocessor.pkl.zstd")
+    assert (preprocessor.parent / "train").is_dir()
 
 
 def test_validate_raw_accepts_complete_and_variant_sharded_results(complete_raw):

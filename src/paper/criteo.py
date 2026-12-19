@@ -1,26 +1,31 @@
 import fcntl
-import json
 import pickle
-import sys
 import tempfile
-from compression import zstd
+from abc import ABC, abstractmethod
 from collections.abc import Iterable, Iterator
+from compression import zstd
 from contextlib import contextmanager
-from dataclasses import dataclass, field
-from hashlib import file_digest
+from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 from typing import ClassVar, Literal, NamedTuple, TextIO
-from uuid import uuid4
 
 import numpy as np
 import pandas as pd
 import torch
-from tqdm import tqdm
 
-from paper.compression import ZSTD_LEVEL, open_dataset_file
-from paper.shuffling import ShuffledEpochs
+from paper.corpus import (
+    LABELS_FILE,
+    METADATA_FILE,
+    Corpus,
+    Progress,
+    open_dataset_file,
+    read_metadata,
+    write_corpus,
+)
+from paper.io import atomic_path
+from paper.shuffling import ShuffledEpochs, batch_slices
 from paper.tasks import Batch
-
 
 NUM_NUMERIC_FIELDS = 13
 NUM_CATEGORICAL_FIELDS = 26
@@ -31,25 +36,14 @@ NUMERIC_COLUMNS = tuple(f"I{i}" for i in range(1, NUM_NUMERIC_FIELDS + 1))
 CATEGORICAL_COLUMNS = tuple(f"C{i}" for i in range(1, NUM_CATEGORICAL_FIELDS + 1))
 COLUMNS = (LABEL, *NUMERIC_COLUMNS, *CATEGORICAL_COLUMNS)
 
-CACHE_VERSION = 2
-# Bump when the corresponding fitted or encoded artifact changes meaning.
-PREPROCESSOR_CACHE_VERSION = 2
-ENCODED_CACHE_VERSION = 4
 ENCODED_CHUNK_SIZE = 2**18
 FEATURE_ID_DTYPE = np.dtype(np.uint16)
 NUMERICS_FILE = "numerics.dat"
 CATEGORICALS_FILE = "categoricals.dat"
-LABELS_FILE = "labels.dat"
-METADATA_FILE = "metadata.json"
 MISSING_NUMERIC = np.iinfo(np.int32).min
 
 type PreprocessingKind = Literal["bucket", "hybrid"]
 type FeatureArrays = tuple[np.ndarray, np.ndarray | None]
-
-
-def default_cache_dir(raw_path: Path) -> Path:
-    raw_path = Path(raw_path)
-    return raw_path.with_name(f".{raw_path.name}.cache-v{CACHE_VERSION}")
 
 
 @contextmanager
@@ -111,89 +105,49 @@ def prepare_corpus(
 ) -> "CriteoCorpus":
     """Convert the TSV to memory-mapped arrays, trusting an existing cache."""
     cache_dir.mkdir(parents=True, exist_ok=True)
-    metadata_path = cache_dir / METADATA_FILE
+    report = Progress(progress, progress_file)
     with _exclusive_lock(cache_dir / ".corpus.lock"):
-        if metadata_path.exists():
+        if (cache_dir / METADATA_FILE).exists():
             corpus = CriteoCorpus.open(cache_dir)
-            if progress:
-                tqdm.write(
-                    f"Criteo corpus: {corpus.rows:,} rows (cached)",
-                    file=sys.stderr if progress_file is None else progress_file,
-                )
+            report.cached("Criteo corpus", corpus.rows)
             return corpus
 
-        with tempfile.TemporaryDirectory(prefix=".corpus-", dir=cache_dir) as tmp:
-            temporary = Path(tmp)
-            numeric_tmp = temporary / NUMERICS_FILE
-            categorical_tmp = temporary / CATEGORICALS_FILE
-            label_tmp = temporary / LABELS_FILE
-            rows = 0
-            dtypes = {
-                LABEL: np.uint8,
-                **dict.fromkeys(CATEGORICAL_COLUMNS, "string"),
-            }
-
-            with (
-                open_dataset_file(raw_path) as raw_file,
-                numeric_tmp.open("wb") as numeric_file,
-                categorical_tmp.open("wb") as categorical_file,
-                label_tmp.open("wb") as label_file,
-            ):
-                chunks = pd.read_csv(
-                    raw_file,
-                    sep="\t",
-                    header=None,
-                    names=COLUMNS,
-                    dtype=dtypes,
-                    chunksize=chunk_size,
-                )
-                progress_bar = tqdm(
-                    desc="Preparing Criteo corpus",
-                    unit="rows",
-                    unit_scale=True,
-                    disable=not progress,
-                    file=progress_file,
-                    dynamic_ncols=True,
-                )
-                with progress_bar:
-                    for chunk in chunks:
-                        categoricals = np.empty(
-                            (len(chunk), NUM_CATEGORICAL_FIELDS), dtype=np.uint32
-                        )
-                        for field_index, column in enumerate(CATEGORICAL_COLUMNS):
-                            categoricals[:, field_index] = _parse_hex(chunk[column])
-
-                        _parse_numerics(chunk).tofile(numeric_file)
-                        categoricals.tofile(categorical_file)
-                        chunk[LABEL].to_numpy(dtype=np.uint8).tofile(label_file)
-                        rows += len(chunk)
-                        progress_bar.update(len(chunk))
-
-            numeric_tmp.replace(cache_dir / NUMERICS_FILE)
-            categorical_tmp.replace(cache_dir / CATEGORICALS_FILE)
-            label_tmp.replace(cache_dir / LABELS_FILE)
-            metadata_tmp = temporary / METADATA_FILE
-            metadata_tmp.write_text(
-                json.dumps({"version": CACHE_VERSION, "rows": rows})
+        rows = 0
+        with (
+            write_corpus(cache_dir, NUMERICS_FILE, CATEGORICALS_FILE, LABELS_FILE) as files,
+            open_dataset_file(raw_path) as source,
+            report.rows("Preparing Criteo corpus") as bar,
+        ):
+            numerics, categoricals, labels, metadata = files
+            chunks = pd.read_csv(
+                source,
+                sep="\t",
+                header=None,
+                names=COLUMNS,
+                dtype={LABEL: "uint8", **dict.fromkeys(CATEGORICAL_COLUMNS, "string")},
+                chunksize=chunk_size,
             )
-            metadata_tmp.replace(metadata_path)
+            for chunk in chunks:
+                ids = np.empty((len(chunk), NUM_CATEGORICAL_FIELDS), dtype=np.uint32)
+                for i, column in enumerate(CATEGORICAL_COLUMNS):
+                    ids[:, i] = _parse_hex(chunk[column])
+                _parse_numerics(chunk).tofile(numerics)
+                ids.tofile(categoricals)
+                chunk[LABEL].to_numpy().tofile(labels)
+                rows += len(chunk)
+                bar.update(len(chunk))
+            metadata["rows"] = rows
         return CriteoCorpus.open(cache_dir)
 
 
 @dataclass(frozen=True)
-class CriteoCorpus:
+class CriteoCorpus(Corpus):
     cache_dir: Path
     rows: int
 
     @classmethod
     def open(cls, cache_dir: Path) -> "CriteoCorpus":
-        metadata = json.loads((cache_dir / METADATA_FILE).read_text())
-        version = metadata.get("version")
-        if version != CACHE_VERSION:
-            raise ValueError(
-                f"{cache_dir} uses Criteo cache version {version or 1}; "
-                f"expected {CACHE_VERSION}"
-            )
+        metadata = read_metadata(cache_dir)
         return cls(cache_dir=cache_dir, rows=metadata["rows"])
 
     @property
@@ -204,30 +158,11 @@ class CriteoCorpus:
     def val_stop(self) -> int:
         return self.rows * 9 // 10
 
-    def _memmap(
-        self,
-        filename: str,
-        dtype: type[np.generic],
-        *shape: int,
-    ) -> np.memmap:
-        return np.memmap(
-            self.cache_dir / filename,
-            mode="r",
-            dtype=dtype,
-            shape=(self.rows, *shape),
-        )
-
     def numerics(self) -> np.memmap:
         return self._memmap(NUMERICS_FILE, np.int32, NUM_NUMERIC_FIELDS)
 
     def categoricals(self) -> np.memmap:
         return self._memmap(CATEGORICALS_FILE, np.uint32, NUM_CATEGORICAL_FIELDS)
-
-    def labels(self) -> np.memmap:
-        return self._memmap(LABELS_FILE, np.uint8)
-
-    def shuffled_epochs(self, seed: int) -> ShuffledEpochs:
-        return ShuffledEpochs(self.cache_dir, self.train_stop, seed)
 
 
 def _lookup_vocabulary(
@@ -241,127 +176,70 @@ def _lookup_vocabulary(
     return positions, known
 
 
-def _categorical_ids(
-    values: np.ndarray,
-    vocabulary: np.ndarray,
-    *,
-    offset: int,
-) -> np.ndarray:
-    encoded = np.full(values.shape, offset + 1, dtype=np.int32)
-    positions, known = _lookup_vocabulary(values, vocabulary)
-    encoded[known] = offset + 2 + positions[known]
-    encoded[values == 0] = offset
-    return encoded
+class Preprocessor(ABC):
+    """The two encodings share categorical vocabularies and disjoint field offsets."""
 
+    kind: ClassVar[PreprocessingKind]
+    categorical_vocabularies: tuple[np.ndarray, ...]
 
-def _encode_categorical_fields(
-    categoricals: np.ndarray,
-    vocabularies: tuple[np.ndarray, ...],
-    offsets: np.ndarray,
-    *,
-    out: np.ndarray,
-) -> None:
-    for field_index, (vocabulary, offset) in enumerate(
-        zip(vocabularies, offsets, strict=True)
-    ):
-        out[..., field_index] = _categorical_ids(
-            categoricals[..., field_index],
-            vocabulary,
-            offset=int(offset),
+    @property
+    @abstractmethod
+    def numeric_sizes(self) -> np.ndarray: ...
+
+    @abstractmethod
+    def encode_numeric(self, values, ids, offsets) -> np.ndarray | None:
+        """Write numeric IDs in place and return any per-field weights."""
+
+    @property
+    def field_sizes(self) -> np.ndarray:
+        # Category IDs 0 and 1 are reserved for missing and unknown values.
+        categorical_sizes = [len(v) + 2 for v in self.categorical_vocabularies]
+        return np.concatenate((self.numeric_sizes, categorical_sizes))
+
+    @property
+    def field_offsets(self) -> np.ndarray:
+        return np.cumulative_sum(self.field_sizes[:-1], include_initial=True, dtype=np.int32)
+
+    @property
+    def num_features(self) -> int:
+        return int(self.field_sizes.sum())
+
+    def encode(self, numerics: np.ndarray, categoricals: np.ndarray) -> FeatureArrays:
+        ids = np.empty((*numerics.shape[:-1], NUM_FIELDS), dtype=np.int32)
+        offsets = self.field_offsets
+        weights = self.encode_numeric(
+            numerics, ids[..., :NUM_NUMERIC_FIELDS], offsets[:NUM_NUMERIC_FIELDS]
         )
-
-
-def _categorical_sizes(
-    vocabularies: tuple[np.ndarray, ...],
-) -> np.ndarray:
-    return np.fromiter(
-        (len(vocabulary) + 2 for vocabulary in vocabularies),
-        dtype=np.int64,
-        count=NUM_CATEGORICAL_FIELDS,
-    )
-
-
-def _field_offsets(sizes: np.ndarray) -> np.ndarray:
-    return np.concatenate((np.zeros(1, dtype=np.int64), np.cumsum(sizes[:-1]))).astype(
-        np.int32
-    )
-
-
-def _check_inputs(numerics: np.ndarray, categoricals: np.ndarray) -> None:
-    if numerics.shape[-1:] != (NUM_NUMERIC_FIELDS,):
-        raise ValueError(
-            f"expected numerical shape (..., {NUM_NUMERIC_FIELDS}); "
-            f"got {numerics.shape}"
-        )
-    expected = numerics.shape[:-1] + (NUM_CATEGORICAL_FIELDS,)
-    if categoricals.shape != expected:
-        raise ValueError(
-            f"expected categorical shape {expected}; got {categoricals.shape}"
-        )
+        for i, vocabulary in enumerate(self.categorical_vocabularies):
+            field = i + NUM_NUMERIC_FIELDS
+            values = categoricals[..., i]
+            positions, known = _lookup_vocabulary(values, vocabulary)
+            local = np.where(known, positions + 2, 1)
+            ids[..., field] = offsets[field] + np.where(values == 0, 0, local)
+        return ids, weights
 
 
 @dataclass(frozen=True)
-class BucketPreprocessor:
+class BucketPreprocessor(Preprocessor):
     numeric_minimums: np.ndarray
     numeric_maximums: np.ndarray
     categorical_vocabularies: tuple[np.ndarray, ...]
     kind: ClassVar[PreprocessingKind] = "bucket"
 
     @property
-    def field_sizes(self) -> np.ndarray:
-        numeric = self.numeric_maximums.astype(np.int64) - self.numeric_minimums + 3
-        return np.concatenate(
-            (numeric, _categorical_sizes(self.categorical_vocabularies))
-        )
+    def numeric_sizes(self):
+        return self.numeric_maximums.astype(np.int64) - self.numeric_minimums + 3
 
-    @property
-    def num_features(self) -> int:
-        return int(self.field_sizes.sum())
-
-    @property
-    def field_offsets(self) -> np.ndarray:
-        return _field_offsets(self.field_sizes)
-
-    def encode(
-        self,
-        numerics: np.ndarray,
-        categoricals: np.ndarray,
-    ) -> FeatureArrays:
-        _check_inputs(numerics, categoricals)
-        shape = numerics.shape[:-1] + (NUM_FIELDS,)
-        feature_ids = np.empty(shape, dtype=np.int32)
-        buckets = _bucket_numeric(numerics)
-        offsets = self.field_offsets
-
-        for field_index, (offset, minimum, maximum) in enumerate(
-            zip(
-                offsets[:NUM_NUMERIC_FIELDS],
-                self.numeric_minimums,
-                self.numeric_maximums,
-                strict=True,
-            )
-        ):
-            raw = numerics[..., field_index]
-            values = buckets[..., field_index]
-            ids = feature_ids[..., field_index]
-            ids.fill(offset + 1)
-            present = raw != MISSING_NUMERIC
-            known = present & (minimum <= values) & (values <= maximum)
-            ids[known] = offset + 2 + values[known] - minimum
-            ids[~present] = offset
-
-        _encode_categorical_fields(
-            categoricals,
-            self.categorical_vocabularies,
-            offsets[NUM_NUMERIC_FIELDS:],
-            out=feature_ids[..., NUM_NUMERIC_FIELDS:],
-        )
-
-        return feature_ids, None
+    def encode_numeric(self, values, ids, offsets):
+        buckets = _bucket_numeric(values)
+        known = (self.numeric_minimums <= buckets) & (buckets <= self.numeric_maximums)
+        local = np.where(known, buckets - self.numeric_minimums + 2, 1)
+        ids[:] = offsets + np.where(values == MISSING_NUMERIC, 0, local)
+        return None
 
 
 @dataclass(frozen=True)
-class HybridPreprocessor:
+class HybridPreprocessor(Preprocessor):
     categorical_vocabularies: tuple[np.ndarray, ...]
     negative_values: tuple[np.ndarray, ...]
     positive_mean: np.ndarray
@@ -369,106 +247,37 @@ class HybridPreprocessor:
     kind: ClassVar[PreprocessingKind] = "hybrid"
 
     @property
-    def field_sizes(self) -> np.ndarray:
-        numeric = np.fromiter(
-            (len(values) + 4 for values in self.negative_values),
-            dtype=np.int64,
-            count=NUM_NUMERIC_FIELDS,
-        )
-        return np.concatenate(
-            (numeric, _categorical_sizes(self.categorical_vocabularies))
-        )
+    def numeric_sizes(self):
+        return np.array([len(values) + 4 for values in self.negative_values])
 
-    @property
-    def num_features(self) -> int:
-        return int(self.field_sizes.sum())
-
-    @property
-    def field_offsets(self) -> np.ndarray:
-        return _field_offsets(self.field_sizes)
-
-    def encode(
-        self,
-        numerics: np.ndarray,
-        categoricals: np.ndarray,
-    ) -> FeatureArrays:
-        _check_inputs(numerics, categoricals)
-        shape = numerics.shape[:-1] + (NUM_FIELDS,)
-        feature_ids = np.empty(shape, dtype=np.int32)
-        feature_values = np.ones(shape, dtype=np.float32)
-        offsets = self.field_offsets
-
-        for field_index, (offset, negatives) in enumerate(
-            zip(
-                offsets[:NUM_NUMERIC_FIELDS],
-                self.negative_values,
-                strict=True,
-            )
-        ):
-            raw = numerics[..., field_index]
-            ids = feature_ids[..., field_index]
-            values = feature_values[..., field_index]
-            positive_id = int(offset + 3 + len(negatives))
-
-            ids.fill(positive_id)
-            positive = raw > 0
-            values[positive] = (
-                (np.log1p(raw[positive]) - self.positive_mean[field_index])
-                / self.positive_scale[field_index]
-            ).astype(np.float32)
-
-            missing = raw == MISSING_NUMERIC
-            zero = raw == 0
-            negative = (raw < 0) & ~missing
-            ids[missing] = offset
-            ids[zero] = offset + 1
-            ids[negative] = offset + 2
-
-            positions, in_vocabulary = _lookup_vocabulary(raw, negatives)
-            known = negative & in_vocabulary
-            ids[known] = offset + 3 + positions[known]
-
-        _encode_categorical_fields(
-            categoricals,
-            self.categorical_vocabularies,
-            offsets[NUM_NUMERIC_FIELDS:],
-            out=feature_ids[..., NUM_NUMERIC_FIELDS:],
-        )
-
-        return feature_ids, feature_values
+    def encode_numeric(self, values, ids, offsets):
+        weights = np.ones((*values.shape[:-1], NUM_FIELDS), dtype=np.float32)
+        for i, vocabulary in enumerate(self.negative_values):
+            x = values[..., i]
+            # Missing, zero, unseen negative, known negatives, then one weighted positive ID.
+            positions, known = _lookup_vocabulary(x, vocabulary)
+            local = np.where(known, 3 + positions, 2)
+            local[x == MISSING_NUMERIC] = 0
+            local[x == 0] = 1
+            positive = x > 0
+            local[positive] = 3 + len(vocabulary)
+            ids[..., i] = offsets[i] + local
+            weights[..., i][positive] = (
+                np.log1p(x[positive]) - self.positive_mean[i]
+            ) / self.positive_scale[i]
+        return weights
 
 
-type FittedPreprocessor = BucketPreprocessor | HybridPreprocessor
-
-
-def _preprocessor_path(
-    corpus: CriteoCorpus,
-    kind: PreprocessingKind,
-    *,
-    sample_size: int,
-    sample_seed: int,
-    min_count: int,
-) -> Path:
-    return corpus.cache_dir / (
-        f"preprocessor-v{PREPROCESSOR_CACHE_VERSION}_{kind}_"
-        f"sample{sample_size}_seed{sample_seed}_min{min_count}.pkl.zstd"
-    )
-
-
-def _save_preprocessor(preprocessor: FittedPreprocessor, path: Path) -> None:
-    temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+def _save_preprocessor(preprocessor: Preprocessor, path: Path) -> None:
+    path.parent.mkdir(exist_ok=True)
     with _exclusive_lock(path.with_name(f".{path.name}.lock")):
         if path.exists():
             return
-        try:
-            with zstd.open(temporary, "wb", level=ZSTD_LEVEL) as file:
-                pickle.dump(preprocessor, file, protocol=pickle.HIGHEST_PROTOCOL)
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
+        with atomic_path(path) as partial, zstd.open(partial, "wb", level=3) as file:
+            pickle.dump(preprocessor, file, protocol=pickle.HIGHEST_PROTOCOL)
 
 
-def load_preprocessor(path: Path) -> FittedPreprocessor:
+def load_preprocessor(path: Path) -> Preprocessor:
     with zstd.open(path, "rb") as file:
         return pickle.load(file)
 
@@ -478,22 +287,14 @@ def _fit_categorical_vocabularies(
     rows: np.ndarray,
     *,
     min_count: int,
-    progress: bool,
-    progress_file: TextIO | None,
+    report: Progress,
 ) -> tuple[np.ndarray, ...]:
-    field_indices = tqdm(
-        range(NUM_CATEGORICAL_FIELDS),
-        desc=f"Fitting categorical vocabulary on {len(rows):,} rows",
-        unit="field",
-        disable=not progress,
-        file=progress_file,
-        dynamic_ncols=True,
+    field_indices = report.fields(
+        f"Fitting categorical vocabulary on {len(rows):,} rows", NUM_CATEGORICAL_FIELDS
     )
     vocabularies = []
     for field_index in field_indices:
-        values, counts = np.unique(
-            categoricals[rows, field_index], return_counts=True
-        )
+        values, counts = np.unique(categoricals[rows, field_index], return_counts=True)
         vocabularies.append(values[(values != 0) & (counts >= min_count)])
     return tuple(vocabularies)
 
@@ -505,9 +306,7 @@ def _bucket_statistics(values: np.ndarray) -> tuple[int, int]:
 
 
 def _hybrid_statistics(values: np.ndarray) -> tuple[np.ndarray, float, float]:
-    negative_values = np.unique(
-        values[(values < 0) & (values != MISSING_NUMERIC)]
-    )
+    negative_values = np.unique(values[(values < 0) & (values != MISSING_NUMERIC)])
     logged = np.log1p(values[values > 0].astype(np.float64))
     positive_mean = float(logged.mean()) if len(logged) else 0.0
     scale = float(logged.std()) if len(logged) else 1.0
@@ -520,44 +319,29 @@ def _fit_numeric_preprocessors(
     kinds: Iterable[PreprocessingKind],
     categorical_vocabularies: tuple[np.ndarray, ...],
     *,
-    progress: bool,
-    progress_file: TextIO | None,
-) -> dict[PreprocessingKind, FittedPreprocessor]:
-    kinds = set(kinds)
-    bucket_fields: list[tuple[int, int]] | None = (
-        [] if "bucket" in kinds else None
-    )
-    hybrid_fields: list[tuple[np.ndarray, float, float]] | None = (
-        [] if "hybrid" in kinds else None
-    )
-
-    field_indices = tqdm(
-        range(NUM_NUMERIC_FIELDS),
-        desc=f"Fitting numeric preprocessing on {len(rows):,} rows",
-        unit="field",
-        disable=not progress,
-        file=progress_file,
-        dynamic_ncols=True,
+    report: Progress,
+) -> dict[PreprocessingKind, Preprocessor]:
+    bucket_fields, hybrid_fields = [], []
+    field_indices = report.fields(
+        f"Fitting numeric preprocessing on {len(rows):,} rows", NUM_NUMERIC_FIELDS
     )
     for field_index in field_indices:
         values = numerics[rows, field_index]
-        if bucket_fields is not None:
+        if "bucket" in kinds:
             bucket_fields.append(_bucket_statistics(values))
-        if hybrid_fields is not None:
+        if "hybrid" in kinds:
             hybrid_fields.append(_hybrid_statistics(values))
 
-    preprocessors: dict[PreprocessingKind, FittedPreprocessor] = {}
-    if bucket_fields is not None:
+    preprocessors: dict[PreprocessingKind, Preprocessor] = {}
+    if "bucket" in kinds:
         minimums, maximums = zip(*bucket_fields, strict=True)
         preprocessors["bucket"] = BucketPreprocessor(
             np.asarray(minimums, dtype=np.int32),
             np.asarray(maximums, dtype=np.int32),
             categorical_vocabularies,
         )
-    if hybrid_fields is not None:
-        negative_values, positive_mean, positive_scale = zip(
-            *hybrid_fields, strict=True
-        )
+    if "hybrid" in kinds:
+        negative_values, positive_mean, positive_scale = zip(*hybrid_fields, strict=True)
         preprocessors["hybrid"] = HybridPreprocessor(
             categorical_vocabularies,
             negative_values,
@@ -577,26 +361,18 @@ def fit_preprocessors(
     progress: bool = False,
     progress_file: TextIO | None = None,
 ) -> dict[PreprocessingKind, Path]:
-    kinds = tuple(dict.fromkeys(kinds))
-    paths = {
-        kind: _preprocessor_path(
-            corpus,
-            kind,
-            sample_size=sample_size,
-            sample_seed=sample_seed,
-            min_count=min_count,
-        )
-        for kind in kinds
+    # Each training sample and encoding has its own vocabulary and encoded splits.
+    sample = f"sample{sample_size}_seed{sample_seed}_min{min_count}"
+    paths: dict[PreprocessingKind, Path] = {
+        kind: corpus.cache_dir / f"{kind}_{sample}" / "preprocessor.pkl.zstd" for kind in kinds
     }
-    missing_kinds = [kind for kind, path in paths.items() if not path.exists()]
-    if progress:
-        output = sys.stderr if progress_file is None else progress_file
-        for kind in kinds:
-            if kind not in missing_kinds:
-                tqdm.write(
-                    f"{kind.title()} preprocessor: {sample_size:,} rows (cached)",
-                    file=output,
-                )
+    report = Progress(progress, progress_file)
+    missing_kinds = []
+    for kind, path in paths.items():
+        if path.exists():
+            report.cached(f"{kind.title()} preprocessor", sample_size)
+        else:
+            missing_kinds.append(kind)
     if not missing_kinds:
         return paths
 
@@ -611,16 +387,14 @@ def fit_preprocessors(
         corpus.categoricals(),
         rows,
         min_count=min_count,
-        progress=progress,
-        progress_file=progress_file,
+        report=report,
     )
     preprocessors = _fit_numeric_preprocessors(
         corpus.numerics(),
         rows,
         missing_kinds,
         vocabularies,
-        progress=progress,
-        progress_file=progress_file,
+        report=report,
     )
     for kind, preprocessor in preprocessors.items():
         _save_preprocessor(preprocessor, paths[kind])
@@ -637,9 +411,7 @@ class EncodedSplit(NamedTuple):
 def load_encoded(path: Path) -> EncodedSplit:
     values_path = path / "feature_values.npy"
     return EncodedSplit(
-        feature_ids=np.load(
-            path / "feature_ids.npy", mmap_mode="c", allow_pickle=False
-        ),
+        feature_ids=np.load(path / "feature_ids.npy", mmap_mode="c", allow_pickle=False),
         feature_values=(
             np.load(values_path, mmap_mode="c", allow_pickle=False)
             if values_path.exists()
@@ -660,15 +432,13 @@ class EncodedData:
 
 def _write_encoded_split(
     corpus: CriteoCorpus,
-    preprocessor: FittedPreprocessor,
-    field_offsets: np.ndarray,
+    preprocessor: Preprocessor,
     rows: range,
     path: Path,
     *,
     description: str,
     chunk_size: int,
-    progress: bool,
-    progress_file: TextIO | None,
+    report: Progress,
 ) -> None:
     row_count = len(rows)
     shape = (row_count, NUM_FIELDS)
@@ -691,75 +461,20 @@ def _write_encoded_split(
     numerics = corpus.numerics()
     categoricals = corpus.categoricals()
     labels = corpus.labels()
-    progress_bar = tqdm(
-        total=row_count,
-        desc=description,
-        unit="rows",
-        unit_scale=True,
-        disable=not progress,
-        file=progress_file,
-        dynamic_ncols=True,
-    )
-    with progress_bar:
-        for start in range(0, row_count, chunk_size):
-            stop = min(start + chunk_size, row_count)
-            source = rows[start:stop]
-            batch_ids, batch_values = preprocessor.encode(
-                np.asarray(numerics[source.start : source.stop]),
-                np.asarray(categoricals[source.start : source.stop]),
-            )
-
-            feature_ids[start:stop] = batch_ids - field_offsets
-            if batch_values is not None:
-                feature_values[start:stop] = batch_values
-            encoded_labels[start:stop] = labels[source.start : source.stop]
-            progress_bar.update(stop - start)
+    offsets = preprocessor.field_offsets
+    with report.rows(description, row_count) as bar:
+        for batch in batch_slices(0, row_count, chunk_size):
+            source = slice(rows.start + batch.start, rows.start + batch.stop)
+            ids, weights = preprocessor.encode(numerics[source], categoricals[source])
+            feature_ids[batch] = ids - offsets
+            if feature_values is not None:
+                feature_values[batch] = weights
+            encoded_labels[batch] = labels[source]
+            bar.update(batch.stop - batch.start)
 
     for output in (feature_ids, feature_values, encoded_labels):
         if output is not None:
             output.flush()
-
-
-def _prepare_encoded_split(
-    corpus: CriteoCorpus,
-    preprocessor: FittedPreprocessor,
-    field_offsets: np.ndarray,
-    rows: range,
-    path: Path,
-    *,
-    description: str,
-    chunk_size: int,
-    progress: bool,
-    progress_file: TextIO | None,
-) -> Path:
-    row_count = len(rows)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with _exclusive_lock(path.with_name(f".{path.name}.lock")):
-        if path.exists():
-            if progress:
-                tqdm.write(
-                    f"{description}: {row_count:,} rows (cached)",
-                    file=sys.stderr if progress_file is None else progress_file,
-                )
-            return path
-
-        with tempfile.TemporaryDirectory(
-            prefix=f".{path.name}-", dir=path.parent
-        ) as tmp:
-            temporary = Path(tmp)
-            _write_encoded_split(
-                corpus,
-                preprocessor,
-                field_offsets,
-                rows,
-                temporary,
-                description=description,
-                chunk_size=chunk_size,
-                progress=progress,
-                progress_file=progress_file,
-            )
-            temporary.replace(path)
-            return path
 
 
 def prepare_encoded_data(
@@ -777,29 +492,31 @@ def prepare_encoded_data(
     if preprocessor.num_features > np.iinfo(np.int32).max:
         raise ValueError("encoded feature ids do not fit in int32")
     field_offsets = preprocessor.field_offsets
-    field_sizes = np.diff(np.append(field_offsets, preprocessor.num_features))
-    if np.any(field_sizes > np.iinfo(FEATURE_ID_DTYPE).max + 1):
+    if np.any(preprocessor.field_sizes > np.iinfo(FEATURE_ID_DTYPE).max + 1):
         raise ValueError("per-field feature ids do not fit in uint16")
 
-    with zstd.open(preprocessor_path, "rb") as file:
-        digest = file_digest(file, "sha256").hexdigest()[:16]
-    cache_key = preprocessor_path.name.removesuffix(".pkl.zstd")
-    root = (
-        corpus.cache_dir / f"encoded-v{ENCODED_CACHE_VERSION}" / f"{cache_key}-{digest}"
-    )
+    root = preprocessor_path.parent
+    report = Progress(progress, progress_file)
 
     def prepare(name: str, rows: range) -> Path:
-        return _prepare_encoded_split(
-            corpus,
-            preprocessor,
-            field_offsets,
-            rows,
-            root / f"{name}_n{len(rows)}",
-            description=f"Encoding {preprocessor.kind} {name}",
-            chunk_size=chunk_size,
-            progress=progress,
-            progress_file=progress_file,
-        )
+        path = root / name
+        description = f"Encoding {preprocessor.kind} {name}"
+        with _exclusive_lock(root / f".{path.name}.lock"):
+            if path.exists():
+                report.cached(description, len(rows))
+                return path
+            with tempfile.TemporaryDirectory(dir=root) as tmp:
+                _write_encoded_split(
+                    corpus,
+                    preprocessor,
+                    rows,
+                    Path(tmp),
+                    description=description,
+                    chunk_size=chunk_size,
+                    report=report,
+                )
+                Path(tmp).replace(path)
+        return path
 
     train_path = prepare("train", range(corpus.train_stop))
     holdout_path = prepare("holdout", range(corpus.train_stop, corpus.rows))
@@ -813,66 +530,43 @@ def prepare_encoded_data(
     )
 
 
-@dataclass
+@dataclass(frozen=True)
 class CriteoTask:
     data: EncodedData
     order: ShuffledEpochs
     batch_size: int
-    _train_split: EncodedSplit = field(init=False, repr=False)
-    _holdout_split: EncodedSplit = field(init=False, repr=False)
-    _field_offsets: np.ndarray = field(init=False, repr=False)
 
-    def __post_init__(self) -> None:
-        self._train_split = load_encoded(self.data.train_path)
-        self._holdout_split = load_encoded(self.data.holdout_path)
-        self._field_offsets = np.asarray(self.data.field_offsets, dtype=np.int32)
-        if self.order.size != len(self._train_split.labels):
-            raise ValueError("shuffle size must match the encoded training split")
-        if not 0 < self.data.validation_rows < len(self._holdout_split.labels):
-            raise ValueError("validation and test data must not be empty")
+    @cached_property
+    def holdout(self) -> EncodedSplit:
+        return load_encoded(self.data.holdout_path)
+
+    @cached_property
+    def offsets(self) -> np.ndarray:
+        return np.asarray(self.data.field_offsets, dtype=np.int32)
 
     def train_batches(self, max_examples: int) -> Iterator[Batch]:
+        train = load_encoded(self.data.train_path)
         for rows in self.order.batches(max_examples, self.batch_size):
-            yield self._batch(self._train_split, rows)
+            yield self._batch(train, rows)
 
     def val_batches(self) -> Iterator[Batch]:
-        yield from self._batches(self._holdout_split, 0, self.data.validation_rows)
+        for rows in batch_slices(0, self.data.validation_rows, self.batch_size):
+            yield self._batch(self.holdout, rows)
 
     def test_batches(self) -> Iterator[Batch]:
-        yield from self._batches(
-            self._holdout_split,
-            self.data.validation_rows,
-            len(self._holdout_split.labels),
-        )
-
-    def _batches(
-        self,
-        split: EncodedSplit,
-        start: int,
-        stop: int,
-    ) -> Iterator[Batch]:
-        for batch_start in range(start, stop, self.batch_size):
-            batch_stop = min(batch_start + self.batch_size, stop)
-            yield self._batch(split, slice(batch_start, batch_stop))
+        for rows in batch_slices(
+            self.data.validation_rows, len(self.holdout.labels), self.batch_size
+        ):
+            yield self._batch(self.holdout, rows)
 
     def _batch(
         self,
         split: EncodedSplit,
         rows: slice | np.ndarray,
     ) -> Batch:
-        batch_values = (
-            None
-            if split.feature_values is None
-            else np.asarray(split.feature_values[rows])
-        )
-        batch_ids_array = np.asarray(split.feature_ids[rows], dtype=np.int32)
-        batch_ids_array += self._field_offsets
-        batch_ids = torch.from_numpy(batch_ids_array)
-        model_inputs = (
-            (batch_ids,)
-            if batch_values is None
-            else (batch_ids, torch.from_numpy(batch_values))
-        )
-        return model_inputs, torch.from_numpy(
-            np.asarray(split.labels[rows], dtype=np.float32)
-        )
+        ids = np.asarray(split.feature_ids[rows], dtype=np.int32)
+        ids += self.offsets
+        inputs = (torch.from_numpy(ids),)
+        if split.feature_values is not None:
+            inputs += (torch.from_numpy(split.feature_values[rows]),)
+        return inputs, torch.from_numpy(split.labels[rows].astype(np.float32))
