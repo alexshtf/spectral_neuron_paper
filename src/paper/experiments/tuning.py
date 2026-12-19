@@ -24,6 +24,8 @@ from itertools import chain, product
 import numpy as np
 import pandas as pd
 
+from paper.training import Objective
+
 from .runner import worker_pool
 
 CURVE_COLUMNS = ["model", "dim", "train_size"]
@@ -79,7 +81,9 @@ class TuningGrid:
     """The settings for learning rate selection and evaluation.
 
     We try all candidate rates with `tuning_seeds`, then retrain at the
-    selected rates with `evaluation_seeds`.
+    selected rates with `evaluation_seeds`. We use the same validation
+    metric to select the rates during training and to reconstruct that
+    decision from the saved results.
     """
 
     train_sizes: tuple[int, ...]
@@ -87,13 +91,14 @@ class TuningGrid:
     lrs: tuple[float, ...]
     tuning_seeds: SeedGrid
     evaluation_seeds: SeedGrid
+    size_column: str
+    objective: Objective
 
     def run(
         self,
         models: Sequence[tuple[str, int]],
         fit: Callable,
         *,
-        validation_metric: str,
         workers: int,
         progress: bool,
     ) -> pd.DataFrame:
@@ -111,10 +116,13 @@ class TuningGrid:
         with worker_pool(workers, progress=progress) as run_many:
             tuning = self._run_phase(run_many, fit, "tuning", candidates, self.tuning_seeds)
             rates = select_learning_rates(
-                tuning, curve_columns=CURVE_COLUMNS, validation_metric=validation_metric
+                tuning,
+                curve_columns=CURVE_COLUMNS,
+                validation_metric=self.objective.validation_metric,
             )
             evaluation = self._run_phase(run_many, fit, "evaluation", rates, self.evaluation_seeds)
-        return pd.concat([tuning, evaluation], ignore_index=True)
+        results = pd.concat([tuning, evaluation], ignore_index=True)
+        return results.rename(columns={"train_size": self.size_column})
 
     def _run_phase(self, run_many, fit, phase, rates, seeds):
         runs = self.runs(rates, seeds)
@@ -134,8 +142,6 @@ class TuningGrid:
         raw: pd.DataFrame,
         *,
         models: Sequence[tuple[str, int]],
-        size_column: str,
-        validation_metric: str,
     ) -> pd.DataFrame:
         """Return evaluation fits with the selected rate and its median validation score.
 
@@ -147,10 +153,11 @@ class TuningGrid:
         fits = raw.loc[raw.phase == "evaluation"]
         if len(tuning) + len(fits) != len(raw):
             raise ValueError("unknown experiment phase")
-        self._check_fits(tuning, fits, models, size_column)
+        self._check_fits(tuning, fits, models)
+        validation_metric = self.objective.validation_metric
         _check_test_metrics(tuning, fits, validation_metric)
 
-        curves = [size_column, "dim", "model"]
+        curves = [self.size_column, "dim", "model"]
         rates = select_learning_rates(
             tuning, curve_columns=curves, validation_metric=validation_metric
         )
@@ -159,7 +166,7 @@ class TuningGrid:
             raise ValueError("evaluation learning rates differ from the selected learning rates")
         return selected
 
-    def _check_fits(self, tuning, fits, models, size_column):
+    def _check_fits(self, tuning, fits, models):
         """Check for all candidate rates per seed pair in tuning and exactly one in evaluation."""
         # Each baseline occurs once, while the other models can vary with dimension.
         for rows, seeds, phase in (
@@ -168,7 +175,7 @@ class TuningGrid:
         ):
             axes = {
                 "spec": models,
-                size_column: self.train_sizes,
+                self.size_column: self.train_sizes,
                 "data_seed": seeds.data_seeds,
                 "init_seed": seeds.init_seeds,
             }

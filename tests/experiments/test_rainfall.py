@@ -15,7 +15,7 @@ def test_rainfall_tuning_and_paired_evaluation(rainfall_data):
     raw = rainfall.run_profile(profile, data=path)
 
     tuning = raw[raw.phase == "tuning"]
-    evaluation = sample_efficiency.select_evaluations(raw, rainfall.EXPERIMENT, profile)
+    evaluation = rainfall.select_evaluations(raw, profile)
     assert tuning.test_logloss.isna().all()
     assert len(evaluation) == 6
     assert np.isfinite(evaluation[["test_logloss", "test_brier"]]).all().all()
@@ -36,7 +36,7 @@ def test_rainfall_tuning_and_paired_evaluation(rainfall_data):
 
     raw.loc[raw.phase == "evaluation", "lr"] = 0.5
     with pytest.raises(ValueError, match="learning rates"):
-        sample_efficiency.select_evaluations(raw, rainfall.EXPERIMENT, profile)
+        rainfall.select_evaluations(raw, profile)
 
 
 def test_rainfall_reuse_trains_only_smm(rainfall_data, tmp_path, monkeypatch):

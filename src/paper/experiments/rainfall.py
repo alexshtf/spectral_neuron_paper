@@ -12,25 +12,22 @@ from pathlib import Path
 import pandas as pd
 
 from paper.datasets.rainfall import DEFAULT_DATA, NUM_FEATURES, StationSplit, prepare_task
-from paper.experiments import result_path, write_results
-from paper.experiments.sample_efficiency import (
-    Arm,
-    Experiment,
-    Profile,
-    cli_parser,
-    profiles,
-    run_grid,
-    select_evaluations,
-)
+from paper.experiments import result_path, sample_efficiency, write_results
+from paper.experiments.sample_efficiency import Arm, Profile
 from paper.training import BINARY_OBJECTIVE
 
 SPLIT_SEED = 2026
-EXPERIMENT = Experiment("train_stations", NUM_FEATURES, BINARY_OBJECTIVE)
-PROFILES = profiles((4, 8, 16, 32, 64, 128, 256, 512), min_delta=1e-4)
+PROFILES = sample_efficiency.profiles(
+    size_column="train_stations",
+    num_features=NUM_FEATURES,
+    objective=BINARY_OBJECTIVE,
+    full_sizes=tuple(2**k for k in range(2, 10)),
+    min_delta=1e-4,
+)
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = cli_parser(PROFILES, DEFAULT_DATA)
+    parser = sample_efficiency.cli_parser(PROFILES, DEFAULT_DATA)
     parser.add_argument("--reuse-spectral", type=Path, help="Saved two-arm rainfall run")
     args = parser.parse_args(argv)
     results = run_profile(
@@ -69,8 +66,7 @@ def run_profile(
         if progress:
             print(f"Reusing {len(saved):,} spectral fits from {reuse_spectral}. Training SMM only.")
 
-    results = run_grid(
-        EXPERIMENT,
+    results = sample_efficiency.run_grid(
         profile,
         partial(prepare_task, data, split),
         workers=workers,
@@ -95,15 +91,22 @@ def load_spectral_results(
     saved = pd.read_csv(path, float_precision="round_trip").rename(
         columns={"spectral_model": "model"}
     )
-    if not saved.split_seed.eq(SPLIT_SEED).all():
-        raise ValueError("Rainfall station split seed differs from the saved run")
-    select_evaluations(saved, EXPERIMENT, profile, arms=(Arm.SYMMETRIC, Arm.GRAM))
+    select_evaluations(saved, profile, arms=(Arm.SYMMETRIC, Arm.GRAM))
     subsets = saved[["train_stations", "data_seed", "train_rows"]].drop_duplicates()
     for size, seed, count in subsets.itertuples(index=False):
         ids = split.training_ids(size, seed)
         if station_rows.loc[ids].sum() != count:
             raise ValueError("Rainfall training rows differ from the saved run")
     return saved
+
+
+def select_evaluations(
+    raw: pd.DataFrame, profile: Profile, *, arms: tuple[Arm, ...] = tuple(Arm)
+) -> pd.DataFrame:
+    """Return comparable fits on the station split used in this study."""
+    if not raw.split_seed.eq(SPLIT_SEED).all():
+        raise ValueError("Rainfall station split seed differs from the saved run")
+    return sample_efficiency.select_evaluations(raw, profile, arms=arms)
 
 
 if __name__ == "__main__":

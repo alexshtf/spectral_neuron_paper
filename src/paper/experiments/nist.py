@@ -14,22 +14,21 @@ from tempfile import TemporaryDirectory
 import pandas as pd
 
 from paper.datasets.nist import DEFAULT_DATA, FEATURES, prepare_split, prepare_task
-from paper.experiments import result_path, write_results
-from paper.experiments.sample_efficiency import (
-    Experiment,
-    Profile,
-    cli_parser,
-    profiles,
-    run_grid,
-)
+from paper.experiments import result_path, sample_efficiency, write_results
+from paper.experiments.sample_efficiency import Profile
 from paper.training import REGRESSION_OBJECTIVE
 
-EXPERIMENT = Experiment("train_days", len(FEATURES), REGRESSION_OBJECTIVE)
-PROFILES = profiles((4, 8, 16, 32, 64, 128, 256, 512, 1024), min_delta=1e-5)
+PROFILES = sample_efficiency.profiles(
+    size_column="train_days",
+    num_features=len(FEATURES),
+    objective=REGRESSION_OBJECTIVE,
+    full_sizes=tuple(2**k for k in range(2, 11)),
+    min_delta=1e-5,
+)
 
 
 def main(argv: list[str] | None = None) -> None:
-    args = cli_parser(PROFILES, DEFAULT_DATA).parse_args(argv)
+    args = sample_efficiency.cli_parser(PROFILES, DEFAULT_DATA).parse_args(argv)
     results = run_profile(
         PROFILES[args.profile],
         data=args.data.expanduser(),
@@ -57,8 +56,7 @@ def run_profile(
         split = prepare_split(data, Path(directory))
         if max(profile.train_sizes) > split.pool_size:
             raise ValueError(f"Only {split.pool_size} days available for training")
-        results = run_grid(
-            EXPERIMENT,
+        results = sample_efficiency.run_grid(
             profile,
             partial(prepare_task, split),
             workers=workers,
@@ -68,6 +66,14 @@ def run_profile(
         first_validation_date=split.first_validation_date,
         first_test_date=split.first_test_date,
     )
+
+
+def select_evaluations(raw: pd.DataFrame, profile: Profile) -> pd.DataFrame:
+    """Return comparable fits with the same validation and test periods."""
+    dates = raw[["first_validation_date", "first_test_date"]]
+    if len(dates.drop_duplicates()) != 1:
+        raise ValueError("The NIST fits use different validation or test periods")
+    return sample_efficiency.select_evaluations(raw, profile)
 
 
 if __name__ == "__main__":

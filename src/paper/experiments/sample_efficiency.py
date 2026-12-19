@@ -20,12 +20,7 @@ from pathlib import Path
 import pandas as pd
 from torch import nn
 
-from paper.experiments import (
-    Run,
-    SeedGrid,
-    TuningGrid,
-    experiment_parser,
-)
+from paper.experiments import Run, SeedGrid, TuningGrid, experiment_parser
 from paper.models import (
     SmoothMinMax,
     SpectralNeuron,
@@ -69,14 +64,19 @@ class Arm(StrEnum):
 
 @dataclass(frozen=True)
 class Profile(TuningGrid):
-    """The settings for learning rate selection, validation frequency and early stopping."""
+    """A grid of fits for one dataset.
 
+    The `size_column` names the sampling unit in the result table, either
+    `train_days` or `train_stations`. The objective specifies the training
+    loss and the validation score used to select epochs and learning rates.
+    """
+
+    num_features: int
     stopping: EarlyStopping
     batch_size: int = 512
 
 
 def run_grid(
-    experiment: Experiment,
     profile: Profile,
     prepare_task: Callable,
     *,
@@ -92,17 +92,15 @@ def run_grid(
     """
     return profile.run(
         list(product(arms, profile.dims)),
-        partial(run_one, experiment=experiment, profile=profile, prepare_task=prepare_task),
-        validation_metric=experiment.objective.validation_metric,
+        partial(run_one, profile=profile, prepare_task=prepare_task),
         workers=workers,
         progress=progress,
-    ).rename(columns={"train_size": experiment.size_column})
+    )
 
 
 def run_one(
     run: Run,
     *,
-    experiment: Experiment,
     prepare_task: Callable,
     profile: Profile,
     phase: str,
@@ -122,12 +120,12 @@ def run_one(
     )
     model = make_seeded_model(
         arm.make_model,
-        experiment.num_features,
+        profile.num_features,
         run.dim,
         seed=run.init_seed,
     )
     result = profile.stopping.fit(
-        model, task, validation.batches, objective=experiment.objective, lr=run.lr
+        model, task, validation.batches, objective=profile.objective, lr=run.lr
     )
     if test is not None:
         result.update(test.evaluate(model))
@@ -142,21 +140,8 @@ def run_one(
     ]
 
 
-@dataclass(frozen=True)
-class Experiment:
-    """The sample size column, input dimension and scoring rules for one dataset.
-
-    The objective determines which validation score to minimize.
-    """
-
-    size_column: str
-    num_features: int
-    objective: Objective
-
-
 def select_evaluations(
     results: pd.DataFrame,
-    experiment: Experiment,
     profile: Profile,
     *,
     arms: tuple[Arm, ...] = tuple(Arm),
@@ -170,25 +155,30 @@ def select_evaluations(
     monotone = results.model.map({arm.value: arm.n_monotone for arm in arms})
     if not results.n_monotone.eq(monotone).all():
         raise ValueError("Inconsistent model and monotonicity constraints")
-    count = spectral_parameter_count(experiment.num_features, results.dim)
+    count = spectral_parameter_count(profile.num_features, results.dim)
     if not results.num_parameters.eq(count + results.model.eq(Arm.SMM)).all():
         raise ValueError("Unexpected parameter count for model and dimension")
-    subsets = results.groupby([experiment.size_column, "data_seed"])
+    subsets = results.groupby([profile.size_column, "data_seed"])
     if subsets.train_rows.nunique().gt(1).any():
         raise ValueError("Mismatched training subsets")
 
-    return profile.select_evaluations(
-        results,
-        models=list(product(arms, profile.dims)),
-        size_column=experiment.size_column,
-        validation_metric=experiment.objective.validation_metric,
+    return profile.select_evaluations(results, models=list(product(arms, profile.dims)))
+
+
+def profiles(
+    *,
+    size_column: str,
+    num_features: int,
+    objective: Objective,
+    full_sizes: tuple[int, ...],
+    min_delta: float,
+) -> dict[str, Profile]:
+    """Build the three profiles for a dataset using a common early stopping threshold."""
+    profile = partial(
+        Profile, size_column=size_column, num_features=num_features, objective=objective
     )
-
-
-def profiles(full_sizes: tuple[int, ...], *, min_delta: float) -> dict[str, Profile]:
-    """Return two short profiles and a full profile covering the sizes in `full_sizes`."""
     return {
-        "sanity": Profile(
+        "sanity": profile(
             train_sizes=(4, 8),
             dims=(3,),
             lrs=(0.01,),
@@ -198,7 +188,7 @@ def profiles(full_sizes: tuple[int, ...], *, min_delta: float) -> dict[str, Prof
                 min_delta=min_delta, min_steps_per_check=1, patience=2, max_checks=3
             ),
         ),
-        "small": Profile(
+        "small": profile(
             train_sizes=(4, 32, 256),
             dims=(3, 7),
             lrs=(0.003, 0.03),
@@ -206,7 +196,7 @@ def profiles(full_sizes: tuple[int, ...], *, min_delta: float) -> dict[str, Prof
             evaluation_seeds=SeedGrid(range(2, 4), range(1, 3)),
             stopping=EarlyStopping(min_delta=min_delta, max_checks=30),
         ),
-        "full": Profile(
+        "full": profile(
             train_sizes=full_sizes,
             stopping=EarlyStopping(min_delta=min_delta),
             dims=(3, 7, 11),

@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from paper.experiments import nist, sample_efficiency
+from paper.experiments import nist
 
 
 def test_nist_tuning_and_paired_evaluation(power_data):
@@ -12,7 +12,7 @@ def test_nist_tuning_and_paired_evaluation(power_data):
     results = nist.run_profile(profile, data=path)
 
     assert results.loc[results.phase == "tuning", "test_rmse"].isna().all()
-    fits = sample_efficiency.select_evaluations(results, nist.EXPERIMENT, profile)
+    fits = nist.select_evaluations(results, profile)
     assert np.isfinite(fits.test_rmse).all()
     assert (fits.best_epoch <= fits.epochs_trained).all()
 
@@ -27,4 +27,9 @@ def test_nist_tuning_and_paired_evaluation(power_data):
     assert counts["symmetric"] == counts["triangular-gram"] == counts["smm"] - 1
 
     with pytest.raises(ValueError, match="evaluation fits"):
-        sample_efficiency.select_evaluations(results.iloc[:-1], nist.EXPERIMENT, profile)
+        nist.select_evaluations(results.iloc[:-1], profile)
+
+    mixed = results.copy()
+    mixed.loc[0, "first_test_date"] = mixed.loc[0, "first_validation_date"]
+    with pytest.raises(ValueError, match="test periods"):
+        nist.select_evaluations(mixed, profile)

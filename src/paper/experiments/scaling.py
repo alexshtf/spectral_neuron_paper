@@ -15,7 +15,7 @@ same rate, a single run can supply all their test scores.
 import argparse
 import sys
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from functools import partial
 from itertools import product
@@ -42,6 +42,7 @@ from paper.experiments.results import WRITE_MODES
 from paper.experiments.tuning import CURVE_COLUMNS
 from paper.training import (
     BINARY_OBJECTIVE,
+    Objective,
     evaluate_on,
     train_events,
     validate_checkpoints,
@@ -66,6 +67,8 @@ RAW_COLUMNS = [
 class Profile(TuningGrid):
     """The model sizes, learning rates, seeds, batch size and checkpoints for a comparison."""
 
+    size_column: str = field(init=False, default="train_size")
+    objective: Objective = field(init=False, default=BINARY_OBJECTIVE)
     batch_size: int = 4096
 
     def __post_init__(self):
@@ -117,7 +120,6 @@ def run_grid(
     results = profile.run(
         [(spec.variant, spec.dim) for spec in specs],
         partial(run_one, prepare_run=prepare_run),
-        validation_metric=BINARY_OBJECTIVE.validation_metric,
         workers=workers,
         progress=progress,
     )
@@ -245,8 +247,6 @@ def select_evaluations(
     return profile.select_evaluations(
         raw,
         models=[(spec.variant, spec.dim) for spec in specs],
-        size_column="train_size",
-        validation_metric=BINARY_OBJECTIVE.validation_metric,
     )
 
 
