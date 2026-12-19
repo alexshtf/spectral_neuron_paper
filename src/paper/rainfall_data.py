@@ -12,7 +12,7 @@ import torch
 from torch import nn
 
 from paper.tasks import Batch
-
+from paper.training import evaluating
 
 FEATURES = ["geo_x", "geo_y", "geo_z", "elevation_m", "year", "log_duration"]
 NUM_FEATURES = len(FEATURES) + 1
@@ -42,9 +42,7 @@ class StationSplit:
 
     def training_ids(self, count: int, seed: int) -> list[str]:
         if not 1 <= count <= len(self.pool):
-            raise ValueError(
-                f"Requested {count} training stations from {len(self.pool)}"
-            )
+            raise ValueError(f"Requested {count} training stations from {len(self.pool)}")
         return np.random.default_rng(seed).permutation(self.pool)[:count].tolist()
 
 
@@ -105,15 +103,9 @@ class QueryGrid:
         ):
             yield (x,), y
 
-    @torch.inference_mode()
     def evaluate(self, model: nn.Module) -> dict[str, float]:
-        was_training = model.training
-        model.eval()
-        try:
-            outputs = [model(x) for (x,), _ in self.batches()]
-            logits = torch.cat(outputs).view_as(self.labels)
-        finally:
-            model.train(was_training)
+        with evaluating(model):
+            logits = torch.cat([model(x) for (x,), _ in self.batches()]).view_as(self.labels)
         probabilities = logits.sigmoid()
         metrics = {
             "test_logloss": nn.functional.binary_cross_entropy_with_logits(
@@ -156,7 +148,7 @@ def prepare_task(
         filters=[("station_id", "in", ids)],
         use_threads=False,
     ).sort_values(["station_id", "year", "log_duration"])
-    train = frame[frame.station_id.isin(train_ids)]
+    train = frame.loc[frame.station_id.isin(train_ids)]
     values = train[FEATURES].to_numpy(dtype=np.float64)
     mean = values.mean(axis=0)
     scale = values.std(axis=0)
@@ -167,7 +159,7 @@ def prepare_task(
         return torch.tensor(x, dtype=torch.float32)
 
     def grid(ids: tuple[str, ...]) -> QueryGrid:
-        rows = frame[frame.station_id.isin(ids)]
+        rows = frame.loc[frame.station_id.isin(ids)]
         return QueryGrid.from_frame(rows, features(rows))
 
     task = RainfallTask(

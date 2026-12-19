@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from paper.experiments.results import write_csv
+from paper.experiments.results import result_path, write_results
 from paper.experiments.sample_efficiency import (
     Arm,
     Experiment,
@@ -19,12 +19,9 @@ from paper.rainfall import DEFAULT_DIR
 from paper.rainfall_data import NUM_FEATURES, StationSplit, prepare_task
 from paper.training import BINARY_OBJECTIVE
 
-
 DEFAULT_DATA = DEFAULT_DIR / "annual_maxima.parquet"
 SPLIT_SEED = 2026
-EXPERIMENT = Experiment(
-    "train_stations", NUM_FEATURES, BINARY_OBJECTIVE, "val_logloss", 1e-4
-)
+EXPERIMENT = Experiment("train_stations", NUM_FEATURES, BINARY_OBJECTIVE, 1e-4)
 PROFILES = profiles((4, 8, 16, 32, 64, 128, 256, 512))
 
 
@@ -61,14 +58,9 @@ def run_profile(
 
     saved = None
     if reuse_spectral is not None:
-        saved = load_spectral_results(
-            reuse_spectral, profile, split, stations.value_counts()
-        )
+        saved = load_spectral_results(reuse_spectral, profile, split, stations.value_counts())
         if progress:
-            print(
-                f"Reusing {len(saved):,} spectral fits from {reuse_spectral}. "
-                "Training SMM only."
-            )
+            print(f"Reusing {len(saved):,} spectral fits from {reuse_spectral}. Training SMM only.")
 
     results = run_grid(
         EXPERIMENT,
@@ -95,4 +87,5 @@ if __name__ == "__main__":
         workers=args.workers,
         progress=not args.quiet,
     )
-    write_csv(results, args.out_dir / f"rainfall_comparison_{args.profile}.csv.zst")
+    out = args.out or result_path("rainfall", args.profile, directory=args.out_dir)
+    write_results(results, out)

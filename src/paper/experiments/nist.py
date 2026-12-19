@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 
 import pandas as pd
 
-from paper.experiments.results import write_csv
+from paper.experiments.results import result_path, write_results
 from paper.experiments.sample_efficiency import (
     Experiment,
     Profile,
@@ -18,11 +18,8 @@ from paper.nist_data import FEATURES, prepare_split, prepare_task
 from paper.nist_ground import DEFAULT_DIR
 from paper.training import REGRESSION_OBJECTIVE
 
-
 DEFAULT_DATA = DEFAULT_DIR / "ground.parquet"
-EXPERIMENT = Experiment(
-    "train_days", len(FEATURES), REGRESSION_OBJECTIVE, "val_rmse", 1e-5
-)
+EXPERIMENT = Experiment("train_days", len(FEATURES), REGRESSION_OBJECTIVE, 1e-5)
 PROFILES = profiles((4, 8, 16, 32, 64, 128, 256, 512, 1024))
 
 
@@ -58,4 +55,5 @@ if __name__ == "__main__":
         workers=args.workers,
         progress=not args.quiet,
     )
-    write_csv(results, args.out_dir / f"nist_days_{args.profile}.csv.zst")
+    out = args.out or result_path("nist", args.profile, directory=args.out_dir)
+    write_results(results, out)

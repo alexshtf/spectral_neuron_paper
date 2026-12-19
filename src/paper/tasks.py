@@ -23,6 +23,16 @@ class Task(TrainTask, Protocol):
 
 
 @dataclass(frozen=True)
+class TensorTask:
+    """Fixed in-memory examples, shuffled once per epoch."""
+
+    features: torch.Tensor
+    targets: torch.Tensor
+    seed: int
+    batch_size: int
+
+
+@dataclass(frozen=True)
 class SyntheticTask:
     target: ArrayTarget
     input_dim: int

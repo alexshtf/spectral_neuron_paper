@@ -83,7 +83,16 @@ def test_violation_directions_and_station_year_boundaries():
     assert metrics["test_brier"] == pytest.approx(logits.sigmoid().square().mean())
 
 
-def test_stopping_restores_validation_minimum(measurements, monkeypatch):
+@pytest.mark.parametrize(
+    ("scores", "best_epoch"),
+    [
+        ([0.6, 0.3, 0.4, 0.5], 2),
+        ([0.6, 0.3, float("nan"), float("inf")], 2),
+        # A tiny improvement updates the snapshot without resetting patience.
+        ([0.6, 0.3, 0.29999, 0.29999], 3),
+    ],
+)
+def test_stopping_restores_validation_minimum(measurements, monkeypatch, scores, best_epoch):
     path, rows = measurements
     split = StationSplit.from_ids(rows.station_id.tolist(), seed=42)
     task, val, _ = prepare_task(
@@ -97,7 +106,7 @@ def test_stopping_restores_validation_minimum(measurements, monkeypatch):
                 model.weight.fill_(step)
             yield {"model": model, "step": step}
 
-    losses = iter([0.6, 0.3, 0.4, 0.5])
+    losses = iter(scores)
     monkeypatch.setattr(sample_efficiency, "train_events", events)
     monkeypatch.setattr(
         sample_efficiency, "evaluate_on",
@@ -105,14 +114,18 @@ def test_stopping_restores_validation_minimum(measurements, monkeypatch):
     )
     profile = replace(rainfall.PROFILES["sanity"], max_checks=6)
     result = sample_efficiency.fit_until_plateau(
-        model, task, val.batches,
-        rows=len(task.depth), experiment=rainfall.EXPERIMENT, lr=0.01, profile=profile,
+        model,
+        task,
+        val.batches,
+        experiment=rainfall.EXPERIMENT,
+        lr=0.01,
+        profile=profile,
     )
     assert result["steps_trained"] == 4
-    assert result["best_epoch"] == 2
-    assert result["val_logloss"] == 0.3
+    assert result["best_epoch"] == best_epoch
+    assert result["val_logloss"] == min(scores)
     assert not result["reached_cap"]
-    assert (model.weight == 2).all()
+    assert (model.weight == best_epoch).all()
 
 
 def test_rainfall_tuning_and_paired_evaluation(measurements):

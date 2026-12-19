@@ -1,10 +1,9 @@
 """Held-out scores and matched comparisons for the station and day experiments."""
 
 import matplotlib.pyplot as plt
+import pandas as pd
 from matplotlib.figure import Figure
 from matplotlib.ticker import PercentFormatter
-import pandas as pd
-
 
 ARMS = (
     ("symmetric", "#1763a0", "o-", "Unconstrained"),
@@ -18,19 +17,27 @@ def paired_scores(fits: pd.DataFrame, size: str, metric: str) -> pd.DataFrame:
     index = ["dim", size, "data_seed", "init_seed"]
     names = {arm: label for arm, _, _, label in ARMS}
     paired = fits.pivot(index=index, columns="model", values=metric)
-    return paired[list(names)].rename(columns=names).rename_axis(columns=None)
+    return paired.loc[:, list(names)].rename(columns=names).rename_axis(columns=None)
 
 
 def _panels(fits: pd.DataFrame, size: str, title: str, rows: int):
     dims = sorted(fits.dim.unique())
     sizes = sorted(fits[size].unique())
     fig, axes = plt.subplots(
-        rows, len(dims), figsize=(max(10.5, 4.2 * len(dims)), 1.4 + 2.25 * rows),
-        sharex=True, sharey="row", squeeze=False,
+        rows,
+        len(dims),
+        figsize=(max(10.5, 4.2 * len(dims)), 1.4 + 2.25 * rows),
+        sharex=True,
+        sharey="row",
+        squeeze=False,
     )
     fig.subplots_adjust(
-        left=0.09, right=0.98, top=1 - 0.95 / fig.get_figheight(),
-        bottom=0.65 / fig.get_figheight(), wspace=0.12, hspace=0.16,
+        left=0.09,
+        right=0.98,
+        top=1 - 0.95 / fig.get_figheight(),
+        bottom=0.65 / fig.get_figheight(),
+        wspace=0.12,
+        hspace=0.16,
     )
     fig.suptitle(title, x=0.09, ha="left", weight="bold", fontsize=15, color="#182a40")
     fig.supxlabel(size.replace("train_", "Training "), fontsize=11)
@@ -49,22 +56,27 @@ def _panels(fits: pd.DataFrame, size: str, title: str, rows: int):
 def _band(ax, grouped, color, style, label=None):
     median = grouped.median()
     ax.fill_between(
-        median.index, grouped.quantile(0.25), grouped.quantile(0.75),
-        color=color, alpha=0.16, linewidth=0,
+        median.index,
+        grouped.quantile(0.25),
+        grouped.quantile(0.75),
+        color=color,
+        alpha=0.16,
+        linewidth=0,
     )
     ax.plot(median.index, median, style, color=color, linewidth=2, markersize=5, label=label)
 
 
 def _legend(fig, ax):
     fig.legend(
-        *ax.get_legend_handles_labels(), loc="upper right",
-        bbox_to_anchor=(0.99, 1), ncol=3, frameon=False,
+        *ax.get_legend_handles_labels(),
+        loc="upper right",
+        bbox_to_anchor=(0.99, 1),
+        ncol=3,
+        frameon=False,
     )
 
 
-def plot_scores(
-    fits: pd.DataFrame, size: str, metrics: dict[str, str], title: str
-) -> Figure:
+def plot_scores(fits: pd.DataFrame, size: str, metrics: dict[str, str], title: str) -> Figure:
     fig, axes, dims = _panels(fits, size, title, len(metrics))
     for row, (metric, label) in enumerate(metrics.items()):
         axes[row, 0].set_ylabel(label)
@@ -103,7 +115,12 @@ def plot_differences(
                 rate = arm.duration_violation_rate.gt(0).groupby(arm[size]).mean()
                 # Open squares keep both constrained arms visible at zero.
                 axes[-1, col].plot(
-                    rate.index, rate, style, color=color, linewidth=2, label=name,
+                    rate.index,
+                    rate,
+                    style,
+                    color=color,
+                    linewidth=2,
+                    label=name,
                     markersize=8 if model == "triangular-gram" else 5,
                     markerfacecolor="none" if model == "triangular-gram" else color,
                     clip_on=False,

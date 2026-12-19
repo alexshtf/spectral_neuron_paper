@@ -9,6 +9,7 @@ import torch
 from paper import nist_ground
 from paper.experiments import nist, sample_efficiency
 from paper.nist_data import RATED_DC_KW, prepare_split, prepare_task
+from paper.training import REGRESSION_OBJECTIVE
 
 
 def test_ground_measurements(tmp_path, monkeypatch):
@@ -89,11 +90,28 @@ def test_whole_days_and_training_only_scaling(power_data, tmp_path):
         z = (day - train.mean()) / train.std(ddof=0)
         np.testing.assert_allclose(holdout.features[0], [z, 0, z, -z], rtol=1e-6)
 
-    batches = list(task.train_batches(2 * len(train)))
-    torch.testing.assert_close(batches, list(other.train_batches(2 * len(train))))
-    shuffled = torch.cat([y for _, y in batches]).view(2, -1)
-    for epoch in shuffled:
-        torch.testing.assert_close(epoch.sort().values, task.targets.sort().values)
+    # Two epochs per check, including the partial final batch. Consuming the
+    # bounded stream must not advance the optimizer past the last check.
+    def train_epochs(data):
+        seen = []
+        model = torch.nn.Sequential(torch.nn.Linear(4, 1), torch.nn.Flatten(start_dim=0))
+        model.register_forward_pre_hook(lambda _, args: seen.append(args[0]))
+        checks = sample_efficiency.training_checks(
+            data,
+            model,
+            lr=0.01,
+            objective=REGRESSION_OBJECTIVE,
+            epochs_per_check=2,
+            max_checks=2,
+        )
+        assert not seen
+        assert [event["step"] for event in checks] == [2, 4]
+        return torch.cat(seen).reshape(4, len(train), 4)
+
+    epochs = train_epochs(task)
+    torch.testing.assert_close(epochs, train_epochs(other))
+    for x in epochs:
+        torch.testing.assert_close(x.sort(dim=0).values, task.features.sort(dim=0).values)
 
 
 def test_nist_tuning_and_paired_evaluation(power_data):

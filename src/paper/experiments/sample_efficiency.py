@@ -2,27 +2,30 @@
 
 import argparse
 from collections.abc import Callable
-from copy import deepcopy
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import partial
-from itertools import product
-from math import ceil
+from itertools import islice, product
+from math import ceil, isfinite
 from pathlib import Path
 
 import fitstream as fts
-import numpy as np
 import pandas as pd
 import torch
 from torch import nn
 
-from paper.experiments.results import DEFAULT_RUNS_DIR
-from paper.experiments.runner import run_many
-from paper.experiments.scaling import SeedGrid
-from paper.models import SpectralNeuron, SmoothMinMax, make_seeded_model
-from paper.tasks import TrainTask
+from paper.experiments.runner import experiment_parser, run_many
+from paper.models import (
+    SmoothMinMax,
+    SpectralNeuron,
+    count_parameters,
+    make_seeded_model,
+    spectral_parameter_count,
+)
+from paper.rainfall_data import RainfallTask
+from paper.tasks import TensorTask
 from paper.training import BatchFactory, Objective, evaluate_on, train_events
-from paper.tuning import select_learning_rates
+from paper.tuning import SeedGrid, TuningGrid, select_learning_rates
 
 
 class Arm(StrEnum):
@@ -38,9 +41,7 @@ class Arm(StrEnum):
         if self is Arm.SMM:
             if dim % 2 == 0:
                 raise ValueError("Matching SMM to a spectral neuron requires odd dim")
-            return SmoothMinMax(
-                num_features, groups=dim, width=(dim + 1) // 2, n_monotone=2
-            )
+            return SmoothMinMax(num_features, groups=dim, width=(dim + 1) // 2, n_monotone=2)
         return SpectralNeuron(num_features, dim, n_monotone=self.n_monotone)
 
 
@@ -49,8 +50,14 @@ class Experiment:
     size_column: str
     num_features: int
     objective: Objective
-    validation_metric: str
     min_delta: float
+
+    def select_learning_rates(self, tuning):
+        return select_learning_rates(
+            tuning,
+            curve_columns=self.curve_columns,
+            validation_metric=self.objective.validation_metric,
+        )
 
     @property
     def curve_columns(self) -> list[str]:
@@ -58,12 +65,7 @@ class Experiment:
 
 
 @dataclass(frozen=True)
-class Profile:
-    train_sizes: tuple[int, ...]
-    dims: tuple[int, ...]
-    lrs: tuple[float, ...]
-    tuning_seeds: SeedGrid
-    evaluation_seeds: SeedGrid
+class Profile(TuningGrid):
     batch_size: int = 512
     min_steps_per_check: int = 128
     patience: int = 6
@@ -110,51 +112,89 @@ class Run:
     init_seed: int
 
 
+def training_checks(
+    task: TensorTask | RainfallTask,
+    model: nn.Module,
+    *,
+    lr: float,
+    objective: Objective,
+    epochs_per_check: int,
+    max_checks: int,
+):
+    """Yield the model after each block of complete epochs."""
+    if isinstance(task, TensorTask):
+        epochs = fts.epoch_stream(
+            (task.features, task.targets),
+            model,
+            torch.optim.Adam(model.parameters(), lr=lr),
+            objective.loss,
+            batch_size=task.batch_size,
+            generator=torch.Generator().manual_seed(task.seed),
+        )
+        checks = islice(epochs, epochs_per_check - 1, None, epochs_per_check)
+        return fts.take(max_checks)(checks)
+
+    # Rainfall resamples thresholds inside every minibatch.
+    interval = len(task.features) * epochs_per_check
+    return train_events(
+        task,
+        model,
+        lr=lr,
+        loss=objective.loss,
+        checkpoints=range(interval, interval * (max_checks + 1), interval),
+    )
+
+
 def fit_until_plateau(
     model: nn.Module,
-    task: TrainTask,
+    task: TensorTask | RainfallTask,
     validation: BatchFactory,
     *,
-    rows: int,
     experiment: Experiment,
     lr: float,
     profile: Profile,
 ) -> dict:
-    # Always visit every training observation before checking validation.
-    metric = experiment.validation_metric
-    steps_per_epoch = ceil(rows / profile.batch_size)
+    metric = experiment.objective.validation_metric
+    steps_per_epoch = ceil(len(task.features) / task.batch_size)
     epochs_per_check = ceil(profile.min_steps_per_check / steps_per_epoch)
-    interval = rows * epochs_per_check
+    best_model = fts.best_model(metric)
+
+    def snapshot(event):
+        # Failed checks count toward patience but cannot replace a finite checkpoint.
+        return best_model(event) if isfinite(event[metric]) else {"best_state": None}
+
     events = fts.pipe(
-        train_events(
+        training_checks(
             task,
             model,
             lr=lr,
-            loss=experiment.objective.loss,
-            checkpoints=range(interval, interval * (profile.max_checks + 1), interval),
+            objective=experiment.objective,
+            epochs_per_check=epochs_per_check,
+            max_checks=profile.max_checks,
         ),
-        fts.augment(
-            evaluate_on("val", validation, experiment.objective.validation)
-        ),
+        fts.augment(evaluate_on("val", validation, experiment.objective.validation)),
         fts.early_stop(metric, patience=profile.patience, min_delta=experiment.min_delta),
+        fts.augment(snapshot),
     )
-    best_loss = float("inf")
-    best_state = None
-    for check, event in enumerate(events, start=1):
-        if event[metric] < best_loss:
-            best_loss = event[metric]
-            best_epoch = check * epochs_per_check
-            best_state = deepcopy(model.state_dict())
-
-    if best_state is None:
+    # Patience uses min_delta. The snapshot always follows the strict minimum.
+    history, best = fts.collect(
+        events,
+        include=[metric],
+        reducers={"best_state": lambda previous, current: previous if current is None else current},
+    )
+    if best["best_state"] is None:
         raise ValueError("No finite validation score during training")
-    model.load_state_dict(best_state)
+    model.load_state_dict(best["best_state"])
+    best_score, best_check = min(
+        (row[metric], index) for index, row in enumerate(history, 1) if isfinite(row[metric])
+    )
+    epochs = len(history) * epochs_per_check
     return {
-        metric: best_loss,
-        "best_epoch": best_epoch,
-        "epochs_trained": check * epochs_per_check,
-        "steps_trained": event["step"],
-        "reached_cap": check == profile.max_checks,
+        metric: best_score,
+        "best_epoch": best_check * epochs_per_check,
+        "epochs_trained": epochs,
+        "steps_trained": epochs * steps_per_epoch,
+        "reached_cap": len(history) == profile.max_checks,
     }
 
 
@@ -165,10 +205,7 @@ def run_one(
     prepare_task: Callable,
     profile: Profile,
     evaluation: bool,
-    parallel: bool,
 ) -> dict:
-    if parallel:
-        torch.set_num_threads(1)
     task, validation, test = prepare_task(
         run.size,
         seed=run.data_seed,
@@ -176,24 +213,29 @@ def run_one(
         evaluation=evaluation,
     )
     model = make_seeded_model(
-        partial(run.arm.make_model, experiment.num_features, run.dim),
+        run.arm.make_model,
+        experiment.num_features,
+        run.dim,
         seed=run.init_seed,
     )
-    rows = len(task.features)
     result = fit_until_plateau(
-        model, task, validation.batches,
-        rows=rows, experiment=experiment, lr=run.lr, profile=profile,
+        model,
+        task,
+        validation.batches,
+        experiment=experiment,
+        lr=run.lr,
+        profile=profile,
     )
     if test is not None:
         result.update(test.evaluate(model))
     return {
         "phase": "evaluation" if evaluation else "tuning",
         experiment.size_column: run.size,
-        "train_rows": rows,
+        "train_rows": len(task.features),
         "model": run.arm.value,
         "dim": run.dim,
         "n_monotone": run.arm.n_monotone,
-        "num_parameters": sum(p.numel() for p in model.parameters()),
+        "num_parameters": count_parameters(model),
         "data_seed": run.data_seed,
         "init_seed": run.init_seed,
         "lr": run.lr,
@@ -217,7 +259,6 @@ def run_grid(
             prepare_task=prepare_task,
             profile=profile,
             evaluation=evaluation,
-            parallel=workers > 1,
         )
         rows = run_many(
             fit,
@@ -229,39 +270,26 @@ def run_grid(
         )
         return pd.DataFrame(rows)
 
-    tuning = run_phase(
-        [
-            Run(count, dim, arm, lr, seed, init)
-            for count, dim, arm, lr, (seed, init) in product(
-                profile.train_sizes,
-                profile.dims,
-                arms,
-                profile.lrs,
-                profile.tuning_seeds,
-            )
-        ],
-        evaluation=False,
-    )
-    selected = select_learning_rates(
-        tuning,
-        curve_columns=experiment.curve_columns,
-        validation_metric=experiment.validation_metric,
-    )
-    evaluation = run_phase(
-        [
-            Run(
-                getattr(row, experiment.size_column),
-                row.dim,
-                Arm(row.model),
-                row.selected_lr,
-                seed,
-                init,
-            )
-            for row in selected.itertuples()
-            for seed, init in profile.evaluation_seeds
-        ],
-        evaluation=True,
-    )
+    candidates = [
+        Run(size, dim, arm, lr, seed, init)
+        for size, dim, arm, lr, (seed, init) in product(
+            profile.train_sizes,
+            profile.dims,
+            arms,
+            profile.lrs,
+            profile.tuning_seeds,
+        )
+    ]
+    tuning = run_phase(candidates, evaluation=False)
+    rates = experiment.select_learning_rates(tuning)
+    selected = [
+        Run(size, dim, Arm(model), lr, seed, init)
+        for size, dim, model, lr in rates[[*experiment.curve_columns, "selected_lr"]].itertuples(
+            index=False
+        )
+        for seed, init in profile.evaluation_seeds
+    ]
+    evaluation = run_phase(selected, evaluation=True)
     return pd.concat([tuning, evaluation], ignore_index=True)
 
 
@@ -273,59 +301,25 @@ def select_evaluations(
     arms: tuple[Arm, ...] = tuple(Arm),
 ) -> pd.DataFrame:
     """Validate both seed grids and the validation-only choice of learning rate."""
-    tuning = results.loc[results.phase == "tuning"]
-    fits = results.loc[results.phase == "evaluation"]
-    if len(tuning) + len(fits) != len(results):
-        raise ValueError("Unknown phase in results")
-    for rows, seeds, phase in [
-        (tuning, profile.tuning_seeds, "tuning"),
-        (fits, profile.evaluation_seeds, "evaluation"),
-    ]:
-        axes = {
-            experiment.size_column: profile.train_sizes,
-            "dim": profile.dims,
-            "model": [arm.value for arm in arms],
-            "data_seed": seeds.data_seeds,
-            "init_seed": seeds.init_seeds,
-        }
-        if phase == "tuning":
-            axes["lr"] = profile.lrs
-        expected = pd.MultiIndex.from_product(axes.values(), names=axes.keys())
-        actual = pd.MultiIndex.from_frame(rows[list(axes)])
-        if not actual.sort_values().equals(expected.sort_values()):
-            raise ValueError(f"Missing, duplicate or unexpected {phase} fits")
-
     monotone = results.model.map({arm.value: arm.n_monotone for arm in arms})
     if not results.n_monotone.eq(monotone).all():
         raise ValueError("Inconsistent model and monotonicity constraints")
-    count = (experiment.num_features + 1) * results.dim * (results.dim + 1) // 2
+    count = spectral_parameter_count(experiment.num_features, results.dim)
     if not results.num_parameters.eq(count + results.model.eq(Arm.SMM)).all():
         raise ValueError("Unexpected parameter count for model and dimension")
     subsets = results.groupby([experiment.size_column, "data_seed"])
     if subsets.train_rows.nunique().gt(1).any():
         raise ValueError("Mismatched training subsets")
 
-    selected = select_learning_rates(
-        tuning,
-        curve_columns=experiment.curve_columns,
-        validation_metric=experiment.validation_metric,
+    return profile.select_evaluations(
+        results,
+        models=list(product(arms, profile.dims)),
+        size_column=experiment.size_column,
+        validation_metric=experiment.objective.validation_metric,
     )
-    fits = fits.merge(selected, on=experiment.curve_columns, validate="many_to_one")
-    if not fits.lr.eq(fits.selected_lr).all():
-        raise ValueError("Evaluation learning rates differ from validation choices")
-    scores = results.filter(regex="^test_").columns
-    if experiment.validation_metric.replace("val_", "test_") not in scores:
-        raise ValueError("Missing test score")
-    if tuning[scores].notna().any().any() or not np.isfinite(fits[scores]).all().all():
-        raise ValueError("Expected finite test scores only for evaluation fits")
-    return fits
 
 
 def cli_parser(profiles: dict[str, Profile], default_data: Path) -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--profile", choices=profiles, default="sanity")
-    parser.add_argument("--workers", type=int, default=1)
+    parser = experiment_parser(profiles)
     parser.add_argument("--data", type=Path, default=default_data)
-    parser.add_argument("--out-dir", type=Path, default=DEFAULT_RUNS_DIR)
-    parser.add_argument("--quiet", action="store_true")
     return parser
