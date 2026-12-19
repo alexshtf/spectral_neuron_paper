@@ -121,7 +121,6 @@ def _fit_numeric_preprocessors(
     field_indices = report.fields(
         f"Fitting numeric preprocessing on {len(rows):,} rows", NUM_NUMERIC_FIELDS
     )
-    # Fetch each column once even when both models need its statistics.
     for field_index in field_indices:
         values = numerics[rows, field_index]
         if "bucket" in kinds:
@@ -301,12 +300,12 @@ class HybridPreprocessor(Preprocessor):
         weights = np.ones(values.shape, dtype=np.float32)
         for i, vocabulary in enumerate(self.negative_values):
             x = values[..., i]
-            local = 3 + _lookup_vocabulary(x, vocabulary)
+            local = ids[..., i]
+            local[...] = 3 + _lookup_vocabulary(x, vocabulary)
             local[x == MISSING_NUMERIC] = 0
             local[x == 0] = 1
             positive = x > 0
             local[positive] = 3 + len(vocabulary)
-            ids[..., i] = local
             weights[..., i][positive] = (
                 np.log1p(x[positive]) - self.positive_mean[i]
             ) / self.positive_scale[i]

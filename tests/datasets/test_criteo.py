@@ -80,7 +80,10 @@ def test_hybrid_preprocessor_separates_special_and_positive_values():
     assert feature_ids[:, 0].tolist() == [0, 2, 3, 4, 1, 5]
     assert feature_values[:5, 0].tolist() == [1.0] * 5
     assert feature_values[5, 0] == np.float32(np.log1p(1_000_000))
-    assert preprocessor.field_offsets.dtype == np.int32
+
+    ids, weights = preprocessor.encode(numerics[-1], categoricals[-1])
+    np.testing.assert_array_equal(ids, feature_ids[-1])
+    np.testing.assert_array_equal(weights, feature_values[-1])
 
 
 def _categorical_vocabularies() -> tuple[np.ndarray, ...]:
