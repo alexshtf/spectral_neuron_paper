@@ -179,18 +179,10 @@ def _monotone_tensor_spline(spec: TargetSpec, rng: np.random.Generator) -> Array
             coefficients[i, j] += max(coefficients[i - 1, j], coefficients[i, j - 1])
     coefficients = _standardize(coefficients)
 
-    knots = np.r_[
-        np.repeat(spec.lower, 3),
-        np.linspace(spec.lower, spec.upper, complexity - 2),
-        np.repeat(spec.upper, 3),
-    ]
-    basis = interp.BSpline(knots, np.eye(complexity), k=3, extrapolate=False)
-
-    def target(x: np.ndarray) -> np.ndarray:
-        x = np.asarray(x, dtype=float)
-        return np.einsum("...i,ij,...j->...", basis(x[..., 0]), coefficients, basis(x[..., 1]))
-
-    return target
+    # Repeating each endpoint four times clamps a cubic spline at both ends.
+    breaks = np.linspace(spec.lower, spec.upper, complexity - 2)
+    knots = np.pad(breaks, 3, mode="edge")
+    return interp.NdBSpline((knots, knots), coefficients, k=3, extrapolate=False)
 
 
 def _standardize(values: np.ndarray) -> np.ndarray:
