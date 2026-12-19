@@ -16,11 +16,10 @@ from itertools import cycle
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import seaborn as sns
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 
-from ._common import dimension_colors
+from ._common import DIMENSION_COLORS
 
 
 def plot_higgs_deviation_shell_grid(
@@ -115,11 +114,10 @@ def _mean_higgs_deviation_shells(
 
 
 def _dimension_styles(dimensions):
-    colors = dimension_colors(dimensions)
     lines = cycle(("-", "--", ":", "-."))
     return {
         dim: dict(color=color, linestyle=line)
-        for dim, color, line in zip(dimensions, colors, lines)
+        for dim, color, line in zip(dimensions, cycle(DIMENSION_COLORS), lines)
     }
 
 
@@ -180,17 +178,14 @@ def _draw_histograms(ax, curves, styles, edges):
         if np.isnan(heights).all():
             continue
         style = styles[dim]
-        heights = np.nan_to_num(np.r_[heights, heights[-1]])
-        ax.fill_between(
-            edges, 0, heights, step="post", color=style["color"], alpha=0.07, linewidth=0
-        )
-        ax.step(edges, heights, where="post", linewidth=1.1, **style)
+        ax.stairs(heights, edges, fill=True, color=style["color"], alpha=0.07, linewidth=0)
+        ax.stairs(heights, edges, baseline=None, linewidth=1.1, **style)
     ax.axhline(0, color="#d9d9d9", linewidth=0.4, zorder=0)
     ax.axvline(1, color="#555555", linestyle="--", linewidth=0.8)
     ax.set_xticks([0, 0.5, 1])
     ax.set_yticks([])
     ax.grid(axis="x", alpha=0.2, linewidth=0.5)
-    sns.despine(ax=ax, left=True)
+    ax.spines[["left", "top", "right"]].set_visible(False)
 
 
 def _label_figure(fig, noise_level, styles):

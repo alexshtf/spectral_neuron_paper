@@ -55,7 +55,7 @@ def test_empty_shell_has_no_density_curve():
     results = _higgs_deviation_results()
     results.loc[results.magnitude_bin_index == 0, "zero_bound_count"] = results.total_count
     fig = plot_higgs_deviation_shell_grid(results, shell_count=4)
-    assert not fig.axes[0].collections
+    assert not fig.axes[0].patches
     assert np.isfinite(fig.axes[0].get_ylim()).all()
 
 
@@ -109,14 +109,8 @@ def test_plot_higgs_deviation_shell_grid_uses_disjoint_ranges_and_feature_order(
     assert fig.get_figheight() == pytest.approx(224 / 25.4)
     assert ax.get_box_aspect() == pytest.approx(18 / 24)
     assert fig.axes[0].yaxis.label.get_fontsize() == 8
-    np.testing.assert_allclose(
-        ax.lines[0].get_ydata(),
-        [0.1, 0.2, 0.3, 0.4, 0.4],
-    )
-    np.testing.assert_allclose(
-        ax.lines[1].get_ydata(),
-        [0.4, 0.1, 0.2, 0.3, 0.3],
-    )
+    histograms = [patch.get_data().values for patch in ax.patches if not patch.get_fill()]
+    np.testing.assert_allclose(histograms, [[0.1, 0.2, 0.3, 0.4], [0.4, 0.1, 0.2, 0.3]])
 
 
 # Example histograms

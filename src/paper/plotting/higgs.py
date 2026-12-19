@@ -34,16 +34,9 @@ def plot_higgs_models_by_dimension(summary: pd.DataFrame, *, metric: str = "logl
     )
 
 
-def _higgs_capacity_title(summary: pd.DataFrame, dim: int) -> str:
+def _higgs_capacity_title(panel: pd.DataFrame, dim: int) -> str:
     """Format the layer counts, widths and parameter counts for a single panel."""
-    capacity = (
-        summary.loc[
-            (summary["dim"] == dim) & (summary["model"] != "linear"),
-            ["model", "width", "num_parameters"],
-        ]
-        .drop_duplicates()
-        .set_index("model")
-    )
+    capacity = panel[["model", "width", "num_parameters"]].drop_duplicates().set_index("model")
     spectral_parameters = int(capacity.at["spectral", "num_parameters"])
     entries = tuple(
         f"{model.removeprefix('mlp-')}×{int(capacity.at[model, 'width'])} "

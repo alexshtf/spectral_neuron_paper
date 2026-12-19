@@ -11,8 +11,6 @@ from paper.plotting import (
     plot_criteo_spectral_comparison,
     plot_criteo_spectral_dimensions,
 )
-from paper.plotting._common import matched_curves
-from paper.plotting.criteo import _CRITEO_MODEL_STYLES
 from tests.plotting import legend_labels
 
 # One axis per model family
@@ -38,24 +36,24 @@ def test_plot_criteo_spectral_dimensions_supports_zoom(variant):
 
 
 def test_matched_model_curves_replicate_only_linear_baselines():
-    faceted, dimensions = matched_curves(_criteo_summary(), _CRITEO_MODEL_STYLES)
+    fig = plot_criteo_models_by_dimension(_criteo_summary())
+    for axis, dim in zip(fig.axes, (3, 5), strict=True):
+        for line in axis.lines:
+            reference = 0 if line.get_label().startswith("Linear") else dim
+            expected = 0.5 + reference / 100 - line.get_xdata() / 10**8
+            assert line.get_ydata() == pytest.approx(expected)
 
-    assert dimensions == [3, 5]
-    linears = faceted.loc[faceted["model"].str.startswith("linear")]
-    assert set(linears["dimension"]) == {3, 5}
-    assert len(linears) == 8
-    assert len(faceted) == 20
 
+def test_incomplete_model_comparisons_are_rejected():
     with pytest.raises(ValueError, match="missing models"):
         plot_criteo_models_by_dimension(_criteo_summary().loc[lambda frame: frame["model"] != "fm"])
-
-
-def test_spectral_comparison_filters_and_facets_by_dimension():
     with pytest.raises(ValueError, match="missing models"):
         plot_criteo_spectral_comparison(
             _criteo_summary().loc[lambda frame: frame["model"] != "spectral-continuous"]
         )
 
+
+def test_spectral_comparison_filters_and_facets_by_dimension():
     fig = plot_criteo_spectral_comparison(_criteo_summary())
     assert [ax.get_title() for ax in fig.axes] == ["dim=3", "dim=5"]
     assert legend_labels(fig) == [

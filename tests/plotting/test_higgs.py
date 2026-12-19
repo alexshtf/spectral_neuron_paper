@@ -9,8 +9,6 @@ from paper.plotting import (
     plot_higgs_models_by_dimension,
     plot_higgs_spectral_dimensions,
 )
-from paper.plotting._common import matched_curves
-from paper.plotting.higgs import _HIGGS_MODEL_STYLES, _higgs_capacity_title
 from tests.plotting import legend_labels
 
 # Recorded widths and placement of the linear baseline
@@ -23,18 +21,16 @@ def test_capacity_title_uses_recorded_summary_metadata():
         ["width", "num_parameters"],
     ] = (7, 211)
 
-    assert _higgs_capacity_title(summary, 3) == (
+    assert plot_higgs_models_by_dimension(summary).axes[0].get_title() == (
         "dim=3 · Spectral 174p\nMLP 1×7 (211p) · 2×5 (181p)\nMLP 3×4 (161p)"
     )
 
 
 def test_matched_model_curves_replicate_only_the_linear_baseline():
-    faceted, _ = matched_curves(_higgs_summary(), _HIGGS_MODEL_STYLES)
-
-    linears = faceted.loc[faceted["model"] == "linear"]
-    assert set(linears["dimension"]) == {3, 5}
-    assert len(linears) == 4
-    assert len(faceted) == 20
+    first, second = plot_higgs_models_by_dimension(_higgs_summary()).axes
+    for left, right in zip(first.lines, second.lines, strict=True):
+        same_scores = (left.get_ydata() == right.get_ydata()).all()
+        assert same_scores == (left.get_label() == "Linear")
 
 
 # Single-axis spectral curves and the matched model grid
