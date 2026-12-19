@@ -104,7 +104,6 @@ class SyntheticTask:
         rng = np.random.default_rng(self.train_seed)
         points = np.empty((max_examples, self.input_dim))
         noise = np.empty(max_examples)
-        # Preserve the interleaved input/noise draws of the minibatch stream.
         for batch_start in range(0, max_examples, self.batch_size):
             batch = slice(batch_start, batch_start + self.batch_size)
             points[batch] = rng.uniform(self.lower, self.upper, size=points[batch].shape)

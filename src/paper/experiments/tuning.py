@@ -104,10 +104,10 @@ class TuningGrid:
     ) -> pd.DataFrame:
         """Tune each model at each size and retrain at the selected learning rates.
 
-        A row in `rates` specifies a model, dimension, training size and
-        learning rate. The study's `runs` method decides which of these
-        measurements can come from the same fit. Both phases use the
-        same rule and differ only in the rates, seeds and scores requested.
+        Each pair in `models` specifies a classifier or regressor and its
+        reference dimension. The study's `runs` method groups checkpoints
+        that can share a fit. We call `fit(run, phase=...)` once per group
+        and seed pair. It returns one record per checkpoint.
         """
         candidates = pd.DataFrame(
             [(*model, size, lr) for model, size, lr in product(models, self.train_sizes, self.lrs)],

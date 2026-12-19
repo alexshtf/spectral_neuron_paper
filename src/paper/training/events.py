@@ -30,6 +30,11 @@ def train_blocks(
     data change between passes, as when we draw new rainfall thresholds.
     We take one epoch from each set, keeping the optimizer state across
     passes. The caller determines the order of observations.
+
+    The event's `step` counts completed passes. For example, in synthetic
+    regression we pass a block of new observations to FitStream between
+    checkpoints. The second event then has `step=2`, even if that block
+    required many optimizer updates.
     """
     optimizer = torch.optim.Adam(model.parameters(), lr=lr)
     for offset, tensors in enumerate(blocks):

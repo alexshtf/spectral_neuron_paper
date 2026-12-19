@@ -1,29 +1,32 @@
 # Spectral neuron experiments
 
-The [spectral neuron paper](https://arxiv.org/abs/2608.08003) studies scalar models of the form
+The graph of an affine function of one variable is a straight line. What
+shapes can we obtain by replacing its coefficients with symmetric matrices
+and taking one eigenvalue of the result? The [spectral neuron paper](https://arxiv.org/abs/2608.08003)
+studies models of the form
 
-```text
-x ↦ λₖ(A₀ + x₁A₁ + ⋯ + xₙAₙ),
-```
+$$
+\boldsymbol{x} \mapsto
+\lambda_k\left(\boldsymbol{A}_0 + x_1\boldsymbol{A}_1 + \cdots + x_n\boldsymbol{A}_n\right),
+$$
 
-where the learned matrices are symmetric and `λₖ` selects one ordered
-eigenvalue. The experiments study whether these models are straightforward to
-train and improve with scale while retaining useful spectral structure, such as
-shape control and explicit feature-sensitivity bounds.
+where $\lambda_k$ is the $k$th eigenvalue in ascending order. The
+[illustrated examples](notebooks/math_props.ipynb) show how the choice
+of eigenvalue affects the shape of the function.
 
-[SpectralNeuron](src/paper/models/dense.py) takes dense features. Its last
-`n_monotone` coefficients are positive semidefinite, each represented by a
-lower-triangular factor. The intercept and the remaining coefficients are
-freely symmetric. Set `n_monotone=0` for an unconstrained fit, `1` for the
-last input, or `2` for both inputs of a bivariate model. Criteo uses
-`SparseSpectralNeuron` with weighted feature IDs and sparse gradients.
-Both classes share the same initialization.
+We study how prediction error changes with model size and training data,
+when enforcing monotonicity helps, and how tightly the spectral norms of
+the learned matrices bound sensitivity to individual features.
 
-The `model` column identifies the model in every comparison. Synthetic,
-rainfall and NIST fits use `symmetric` or `triangular-gram` for the spectral
-neuron and record the number of constrained features in `n_monotone`.
-Rainfall and NIST also include `smm`. HIGGS and Criteo always use freely
-symmetric spectral coefficients.
+For dense inputs, [`SpectralNeuron`](src/paper/models/dense.py) can require
+the prediction to be nondecreasing in the last `n_monotone` features. We
+represent each corresponding matrix as $\boldsymbol{L}\boldsymbol{L}^T$
+with $\boldsymbol{L}$ lower triangular. Increasing the feature then adds a
+positive semidefinite matrix, so no ordered eigenvalue can decrease. The
+intercept and the remaining matrices are unrestricted and symmetric.
+On Criteo, [`SparseSpectralNeuron`](src/paper/models/sparse.py) takes feature
+IDs and optional weights. Both models use the same
+[initialization](src/paper/models/pencil.py).
 
 ## Setup
 
@@ -45,23 +48,14 @@ uv run jupyter lab
 
 ## Repository layout
 
-For a guided walkthrough of the architecture and end-to-end experiment flows,
-see [Code structure](code_structure.md).
+[Code structure](code_structure.md) walks through a complete experiment
+and links to the modules that define the datasets, models, FitStream
+pipelines, experiment profiles and figures. The [tests](tests/) follow
+the same layout.
 
-- [`paper.models`](src/paper/models/) implements dense and sparse models,
-  their initialization and parameter counts.
-- [`paper.datasets`](src/paper/datasets/) groups data preparation, splits
-  and tensor batches by dataset. It also contains the synthetic targets.
-- [`paper.training`](src/paper/training/) provides FitStream event sources,
-  validation metrics and early stopping.
-- [`paper.experiments`](src/paper/experiments/) defines the experiment grids,
-  CLI commands, learning-rate selection and result files.
-- [`paper.plotting`](src/paper/plotting/) provides the figure functions.
-- `notebooks/` loads saved results, summarizes them, and produces the figures.
-- `local-runs/` contains experiment outputs, retained results, and their
-  [provenance manifest](local-runs/README.md).
-- `plots/` and `visuals/` contain manuscript-ready figure exports.
-- `tests/` protects the model mathematics and experiment-selection contracts.
+The [notebooks](notebooks/) read experiment results from `local-runs/`.
+The [result manifest](local-runs/README.md) identifies the archived runs.
+The directories `plots/` and `visuals/` contain figure exports.
 
 ## Running experiments with Make
 
@@ -97,73 +91,70 @@ The thread variables are described in the
 
 ## Synthetic experiments
 
-The univariate and bivariate experiments compare unconstrained and
-shape-constrained spectral models on randomly generated target functions. The
-test inputs are fixed grids and the test targets are noiseless.
+How much do we gain by imposing a shape constraint that we know the
+target satisfies? We fit the same observations with an unrestricted
+spectral neuron and a monotone one. Both have $d(d+1)/2$ free parameters
+per matrix of dimension $d$. For a target with no shape constraint, we
+fit only the unrestricted model.
 
-Each synthetic fit prepares its training samples in memory and evaluates the
-target once, then trains on minibatch slices. This avoids repeating spline-call
-and tensor-conversion overhead at every step while preserving the seeded input
-and noise sequence. Memory usage grows with the fit's training-sample budget.
+| Make target | Target domain | Shape constraints compared | Meaning of complexity |
+| --- | --- | --- | --- |
+| [`univariate`](notebooks/univariate_fitting.ipynb) | $[-4,4]$ | Unrestricted or increasing | Interpolation points |
+| [`bivariate`](notebooks/bivariate_fitting.ipynb) | $[-4,4]^2$ | Unrestricted or increasing in the second input | Interpolation points per axis |
+| [`bivariate-both`](notebooks/bivariate_monotone_both_fitting.ipynb) | $[-4,4]^2$ | Unrestricted or increasing in both inputs | Cubic B-spline coefficients per axis |
 
-`bivariate_monotone_both` compares unconstrained (`n_monotone=0`) and fully
-monotone (`n_monotone=2`) spectral neurons on targets increasing in both inputs.
-Gram learns raw lower-triangular entries of L and forms `A = L @ L.T`, with
-diagonal factors initialized by entrywise square roots. Its parameter count matches the direct
-symmetric baseline; Adam uses no weight decay, and each arm selects its own learning rate.
-The targets are tensor-product cubic B-splines with ordered coefficient grids;
-mixed interactions may have either sign. Complexity is the number of B-spline
-coefficients per axis (5, 9, or 13), with degree fixed at three. The
-`bivariate` experiment constrains only the second coordinate.
+We sample training inputs uniformly and add Gaussian noise to the
+responses in the noisy runs. Each Adam update uses 32 fresh examples.
+A larger training budget therefore increases both the sample size and
+the number of updates. We evaluate the [target function](src/paper/datasets/synthetic/targets.py)
+once on the entire training sample, so memory use grows with the largest
+budget in the profile.
 
-All three experiments use the same profiles (`sanity`, `small`, and `full`),
-validation-based learning-rate selection, parallel workers, and progress bar.
-The bivariate-both experiment labels its targets `monotone-both`.
-Run a quick check first and switch to `full` to reproduce the paper grid.
+At each budget we select the checkpoint with the lowest validation RMSE
+so far within each run. We then choose the learning rate with the lowest
+median validation RMSE across seeds. We report test RMSE against the
+exact target on a fixed grid. The full profile uses 32 target functions
+per complexity and three initializations per target.
 
 ```bash
 make univariate bivariate bivariate-both PROFILE=sanity
 make univariate bivariate bivariate-both PROFILE=full WORKERS=8
 ```
 
-Synthetic experiments use freely symmetric A0 and unconstrained coefficients,
-and A = L L^T for the last `n_monotone` coefficients. L stores raw lower-triangular
-entries, including an unconstrained diagonal. Both representations use d(d+1)/2
-parameters per coefficient.
-
-Initialization randomly rotates the gapped intercept and starts each feature at
-a scalar identity plus independent diagonal jitter. For monotone features the
-initial diagonal is positive. Every lower-triangular factor entry can move
-during training, including those initialized at zero.
-Changing `n_monotone` changes the initial affine slopes, while the initial
-nonlinear component and eigenvalue gaps match for a fixed seed. Adam uses no
-weight decay. Validation RMSE determines the learning rates and checkpoints.
-
-At each grid point, `make univariate` and `make bivariate` fit the symmetric model
-to both target families and the constrained model to the monotone targets.
-`make bivariate-both` compares the symmetric model with a model constrained
-in both features. Profiles, worker parallelism,
-and progress reporting apply to each complete grid.
-
-The [bivariate-both analysis notebook](notebooks/bivariate_monotone_both_fitting.ipynb)
-validates the run, plots the target surfaces and learning curves, and compares
-the two models at the largest training budget.
-
 ## Comparing monotone models on rainfall and solar power
 
-Both experiments compare an unconstrained spectral neuron, a triangular Gram
-spectral neuron and a [smooth min-max network (Igel, 2024)](https://proceedings.mlr.press/v235/igel24a.html).
-For spectral dimension `d`, SMM computes a smooth maximum of `(d+1)/2` affine
-functions in each of `d` groups, then a smooth minimum over the groups. The
-last two input slopes of each affine function are exponentials of learned
-weights. The other slopes are free. Both reductions preserve monotonicity.
+We vary the number of training stations or operating days. At each size
+we fit two spectral neurons and a
+[smooth min-max network (SMM)](https://proceedings.mlr.press/v235/igel24a.html).
+The `model` column identifies the three models.
 
-We use log-sum-exp with a single learned positive inverse temperature,
-initialized with log inverse temperature −1. Raw weights and biases start
-from a standard normal truncated to [−2, 2]. With `n` features, each spectral
-neuron has `(n+1)d(d+1)/2` trainable parameters. SMM has one extra parameter
-for the inverse temperature. Each arm selects its own learning rate, using
-the same subsets, initialization seeds and stopping rule.
+| Model | Constraint |
+| --- | --- |
+| `symmetric` | An unrestricted spectral neuron |
+| `triangular-gram` | A spectral neuron that is nondecreasing in the last two inputs |
+| `smm` | A smooth min-max network with the same monotonicity constraints |
+
+For spectral dimension $d$, SMM takes a smooth maximum of $(d+1)/2$
+affine functions in each of $d$ groups and a smooth minimum over the
+groups. It has the same number of coefficients as either spectral neuron,
+plus one learned inverse temperature. See [`SmoothMinMax`](src/paper/models/dense.py)
+for the parameterization.
+
+The two studies share a [training protocol](src/paper/experiments/sample_efficiency.py).
+For each sample size, the three models use the same observations, minibatch
+orders and initialization seeds. In the full profiles we compare dimensions
+3, 7 and 11. For each model, dimension and sample size we choose among
+learning rates 0.003, 0.01 and 0.03 by median validation error over four
+data seeds and two initialization seeds. We retrain at the selected rate
+with eight new data seeds and six new initialization seeds.
+
+Each validation check follows the smallest whole number of epochs that
+gives at least 128 Adam updates, with a batch size of 512. We stop after
+six checks without a sufficient improvement or after 60 checks in total.
+The threshold for improvement is $10^{-5}$ in normalized RMSE for solar
+power and $10^{-4}$ in log loss for rainfall. Each evaluation fit restores
+its lowest-error validation checkpoint before testing, even if the last
+improvement was smaller than this threshold.
 
 ## NIST ground-array solar power
 
@@ -197,16 +188,7 @@ profile takes nested prefixes of 4, 8, …, 1,024 days. We use every retained
 minute of each selected day, standardize inputs on those minutes alone,
 shuffle them each epoch, and fit a fresh model at each budget.
 
-All three arms share the same days, minibatch order and initialization seeds.
-For each budget, dimension (3, 7, 11) and arm, we select the learning rate
-(0.003, 0.01, 0.03) by median best validation RMSE over four day permutations
-and two initializations. We retrain with eight new permutations and six new
-initializations. Each fit checks validation RMSE after whole epochs totaling
-at least 128 Adam steps (batch size 512). We stop after six checks without an
-improvement exceeding 0.00001 in normalized RMSE or after 60 checks, then
-restore the best validation checkpoint. Only evaluation fits score the test set.
-
-Use `PROFILE=sanity|small|full`, `OUT_DIR`, or `NIST=/path/to/ground.parquet`
+Use `PROFILE=sanity|small|full`, `OUT_DIR` or `NIST=/path/to/ground.parquet`
 to override the defaults. The full run writes `local-runs/nist_full.parquet`.
 
 ## Canadian annual rainfall maxima
@@ -236,8 +218,8 @@ Parquet file and `OUT_DIR` to choose the output directory.
 The full experiment varies the number of training stations from 4 to 512 in
 powers of two. A fixed split (seed 2026) reserves 113 stations for validation
 and 113 for testing. Each data seed permutes the remaining 525 stations once.
-Each budget uses a prefix of that permutation and fits a fresh model. All arms
-share station subsets, minibatch orders, threshold draws and initialization seeds.
+At each budget we take the first stations in that order and train new
+models. All three models use the same thresholds for each observation.
 
 Each pass shuffles the annual maxima and draws a fresh log-uniform threshold
 between 1 and 256 mm per observation. The model sees the three unit-sphere
@@ -248,27 +230,18 @@ SMM enforce nondecreasing probability with duration and nonincreasing probabilit
 with threshold.
 
 Validation and test use 17 fixed thresholds spaced uniformly in log space from
-1 to 256 mm. The full profile checks validation log-loss after each block of
-whole epochs containing at least 128 Adam steps (batch size 512). Training stops
-after six checks without an improvement exceeding 0.0001, or after 60 checks.
-The log records the best epoch, total training epochs and steps, and whether
-the fit reached the cap.
+1 to 256 mm. We average log loss and the Brier score over every combination
+of a test observation and a threshold. We also measure how often and by
+how much adjacent probabilities violate each constraint, allowing a
+tolerance of $10^{-6}$. For duration we compare consecutive observations
+from the same station and year at a fixed threshold.
+The [rainfall analysis notebook](notebooks/rainfall_scaling.ipynb)
+shows the test scores, paired changes in log loss and the fraction of
+fits with any violation.
 
-For each station count, dimension (3, 7, 11), and arm, select the learning rate
-(0.003, 0.01, 0.03) by median best validation log-loss over four data seeds
-and two initialization seeds. Retrain with eight new data seeds and six new
-initializations, restoring each fit's best validation checkpoint before testing.
-Report test log-loss and Brier score over all observed row–threshold pairs.
-For each monotone axis, record the fraction of adjacent comparisons violating
-the constraint by more than 1e-6 in probability and the mean magnitude among
-violations (zero if none). Duration comparisons stay within station and year
-and use consecutive available durations. The
-[rainfall analysis notebook](notebooks/rainfall_scaling.ipynb) compares test
-scores, paired changes in log-loss and the incidence of violations.
+## HIGGS and Criteo
 
-## Real-data experiments
-
-Set the two source paths before using the commands below.
+Set the source paths in the shell where you run the experiments.
 
 ```bash
 HIGGS=/path/to/higgs.csv.zstd
@@ -278,9 +251,8 @@ CRITEO=/path/to/train.txt.zstd
 Both inputs must be headerless and may be either uncompressed or compressed
 with the `.zstd` suffix. The first run streams each source into memory-mapped
 arrays in a directory beside the source, for example `.HIGGS.csv.cache/`.
-The cache is disposable. The first run builds it from scratch and leaves old
-versioned directories alone. If you use `--cache-dir`, choose a fresh directory
-when changing the source or preprocessing code.
+Each run reuses these files. If you change the source data or preprocessing,
+use `--cache-dir` to choose a fresh directory when running the Python module.
 
 Download [`HIGGS.csv.gz` from UCI](https://archive.ics.uci.edu/dataset/280/higgs),
 then decompress it to `HIGGS.csv` or recompress the CSV stream as `.zstd`.
@@ -294,10 +266,13 @@ validation, and the final 500,000 for test. All 28 fields remain numeric and
 are standardized using training-only statistics.
 
 Criteo uses the first 80% of rows for training, the next 10% for validation,
-and the final 10% for test. Its 13 numeric and 26 categorical fields are fitted
-on a reproducible sample of the training split. Categorical values receive
-exact field-local IDs. Numeric fields use either buckets or a hybrid continuous
-representation. Each preprocessing directory stores the fitted parameters in
+and the final 10% for testing. We fit the [feature encodings](src/paper/datasets/criteo/preprocessing.py)
+on the same 10% sample of the training split. Each of the 26 categorical
+fields has its own vocabulary, with separate IDs for missing values and
+for rare or unseen categories. The 13 integer fields use either logarithmic
+buckets or a hybrid representation with continuous weights.
+
+Each preprocessing directory stores the fitted parameters in
 `parameters.pkl.zstd`. The `encoded/` directory contains the feature IDs in
 source order and, for the hybrid encoding, the 13 numeric weights per row.
 If you have separate `train/` and `holdout/` caches, the next run rebuilds
@@ -305,8 +280,10 @@ the encoded arrays automatically. It reuses the raw corpus, permutations and
 fitted parameters. Once the new cache is ready, the old directories can be
 removed to reclaim disk space.
 
-Use the sanity profile to check data preparation and training. The robustness
-experiment reads the selected rates from HIGGS scaling in the same directory.
+Use the sanity profile to check data preparation and training. It runs
+a small number of updates but still prepares the full dataset. The HIGGS
+robustness experiment reads the selected rates from the scaling results
+in the same directory.
 
 ```bash
 make higgs-scaling higgs-robustness PROFILE=sanity HIGGS="$HIGGS"
@@ -345,22 +322,20 @@ perturbation is 0.5 in standardized units. Use `--noise-level` to change it.
 
 ## Scaling protocol
 
-HIGGS and Criteo use the `repeated_shuffle` protocol. A `data_seed` defines a
-deterministic sequence of fresh permutations of the fixed training pool. These
-permutations form one continuous minibatch stream, so `train_size` means the
-exact number of examples seen by the optimizer rather than the number of
-distinct rows.
+For each `data_seed` we shuffle the training pool once per pass. We form
+minibatches from the concatenated permutations. The horizontal axis,
+`train_size`, counts every example seen by the optimizer, including repeats.
+For example, after two passes through a million observations, `train_size`
+is two million and `train_pool_size` is one million.
 
-At each requested `train_size`, each model and capacity selects the learning
-rate with the lowest median validation loss across tuning seeds. Fresh
-evaluation trajectories then report test metrics only for the selected rate.
-Learning rates, checkpoints, and summaries are therefore selected without test
-data. Reported curves aggregate evaluation seeds with medians and interquartile
-ranges.
+At each checkpoint we choose a learning rate separately for each model
+and dimension by minimizing the median validation log loss across tuning
+runs. We train new models at the selected rates. Checkpoints with the
+same rate can share a fit. The curves show the median test score and
+interquartile range across evaluation fits.
 
-The full profiles are substantial. `--workers` runs independent trajectories
-in parallel, while `--quiet` suppresses progress output. Each module exposes
-all available options through `--help`.
+Use `--workers` to train independent models in parallel and `--quiet` to
+suppress progress output. Each experiment lists its options with `--help`.
 
 ## Results and notebooks
 
@@ -374,19 +349,21 @@ another directory.
 | Make target | Full-profile output | What each row records |
 | --- | --- | --- |
 | `univariate`, `bivariate`, `bivariate-both` | `univariate_full.parquet`, `bivariate_full.parquet`, `bivariate_monotone_both_full.parquet` | A checkpoint with validation and test RMSE. The `model` field identifies the representation. |
-| `nist`, `rainfall` | `nist_full.parquet`, `rainfall_full.parquet` | A tuning or evaluation fit with the same fields as the retained comparisons. |
+| `nist`, `rainfall` | `nist_full.parquet`, `rainfall_full.parquet` | One fit, including its sample size, seeds, rate, best epoch and scores. |
 | `higgs-scaling`, `criteo-scaling` | `higgs_scaling_full.parquet`, `criteo_scaling_full.parquet` | A checkpoint with the pool size, phase, model, dimension, training budget, seeds, rate and scores. |
 | `higgs-robustness` | `higgs_robustness_full_noise_0p5.parquet` | One feature and magnitude bin per fit. `ratio_counts` holds the histogram as an array. |
 
-Run HIGGS scaling before robustness. Use the same profile and data when
-combining shards. The profile specifies the optimizer and preprocessing
-settings. The HIGGS summary derives MLP widths and parameter counts from
-the model grid.
+Each raw table records the model in `model` and the learning rate in
+`lr`. The synthetic, HIGGS and Criteo summaries call the chosen rate
+`selected_lr`. The solar and rainfall notebooks use the individual
+evaluation fits so that they can compare models on the same samples
+before taking medians.
 
-The [manifest](local-runs/README.md) documents the retained CSV results.
-New runs leave those files alone. To reproduce an archived analysis, use
-its producing revision. To refresh a current notebook after generating its
-Parquet input, run it from the repository root.
+The saved notebook outputs illustrate earlier runs. Their figures and
+tables may differ from what the current code produces. The
+[manifest](local-runs/README.md) documents the retained CSV files. New
+runs leave these files untouched. To update a notebook, generate its
+Parquet input and execute it from the repository root.
 
 ```bash
 uv run jupyter execute --inplace notebooks/univariate_fitting.ipynb

@@ -18,8 +18,19 @@ We evaluate the resulting function `f` at 100 equally spaced points.
 
 The seed in `TargetSpec` determines the curve. With `SyntheticTask.from_spec`
 we can vary the training and validation samples independently while
-keeping the curve fixed. The task adds optional Gaussian noise to training
-responses and evaluates the exact target on a regular test grid.
+keeping the curve fixed. For instance, the task below adds Gaussian
+noise with standard deviation 0.1 to the training responses. Its test
+set contains the exact values of the curve at the same 100 points as
+in the example above, rounded to the training dtype.
+
+>>> from paper.datasets.synthetic import SyntheticTask
+>>> task = SyntheticTask.from_spec(
+...     spec, batch_size=32, val_size=64, test_size=100,
+...     validation_seed=1, train_seed=2, noise_std=0.1,
+... )
+>>> x_test, y_test = task.test
+>>> x_test.shape, y_test.shape
+(torch.Size([100, 1]), torch.Size([100]))
 """
 
 from .targets import ArrayTarget, TargetKind, TargetSpec, make_target

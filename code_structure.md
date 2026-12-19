@@ -21,6 +21,11 @@ It builds a [task](src/paper/datasets/synthetic/task.py) and a
 [`train_blocks`](src/paper/training/events.py), then return to
 `summarize_results` to see how the notebook gets its curves.
 
+For a real dataset, start with the study's `run_profile` and follow
+[`TuningGrid.run`](src/paper/experiments/tuning.py) through learning rate
+selection and evaluation. Compare the [HIGGS and Criteo checkpoints](src/paper/experiments/scaling.py)
+with the [separate fits for each sample of days or stations](src/paper/experiments/sample_efficiency.py).
+
 ## Find a study
 
 Each dataset link opens the package docstring describing a row, its
@@ -45,7 +50,7 @@ The [tests](tests/) follow the same package layout.
 | Data preparation and batching | [`paper.datasets`](src/paper/datasets/__init__.py), then the dataset's `task.py` |
 | FitStream pipelines | [`paper.training`](src/paper/training/__init__.py), [metrics](src/paper/training/metrics.py), [early stopping](src/paper/training/stopping.py) |
 | Run grids and results | [`paper.experiments`](src/paper/experiments/__init__.py), [tuning](src/paper/experiments/tuning.py), [Parquet files](src/paper/experiments/results.py) |
-| Figures | [`paper.plotting`](src/paper/plotting/__init__.py) and the [analysis notebooks](notebooks/) |
+| Figures | [`paper.plotting`](src/paper/plotting/__init__.py), [learning curves](src/paper/plotting/_common.py), [eigenvalues](src/paper/plotting/pencil.py) and the [analysis notebooks](notebooks/) |
 
 See the [README](README.md) for setup and commands. The
 [result manifest](local-runs/README.md) identifies the versions that

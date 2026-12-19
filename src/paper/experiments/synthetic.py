@@ -192,9 +192,10 @@ def fit(
 ) -> Iterable[dict]:
     """Measure validation and test RMSE after each prescribed number of examples.
 
-    FitStream counts passes over the successive blocks of observations.
-    For the learning curves we report the cumulative number of examples
-    and the number of optimizer updates instead.
+    Each block contains the new examples since the preceding checkpoint.
+    We translate FitStream's block count into the two quantities recorded
+    in the results. `train_size` counts all examples processed so far and
+    `step` counts the corresponding optimizer updates.
     """
 
     def checkpoint(event):

@@ -138,6 +138,10 @@ class SmoothMinMax(nn.Module):
     Exponentiating the weights of the last `n_monotone` inputs makes each
     affine function increasing in those inputs. The smooth maximum and
     minimum preserve this ordering.
+
+    We draw the initial biases and weights from a standard normal
+    distribution truncated to [−2, 2], then exponentiate the weights
+    of the constrained inputs. The log inverse temperature starts at −1.
     """
 
     def __init__(self, num_features: int, groups: int, width: int, *, n_monotone: int) -> None:

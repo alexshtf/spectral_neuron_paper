@@ -1,4 +1,10 @@
-"""Command-line options and parallel execution of independent experiment runs."""
+"""Running experiment profiles from the command line.
+
+A study supplies its profiles and a function that runs one profile.
+`run_cli` resolves the output path and writes the resulting table.
+`worker_pool` distributes independent fits across processes while
+preserving their order in that table.
+"""
 
 import argparse
 import sys
@@ -19,7 +25,7 @@ def worker_pool(workers: int, *, progress: bool):
 
     With one worker the fits run in the current process. With several
     workers we start the processes once and reuse them for evaluation
-    after tuning. Each worker uses one PyTorch thread.
+    after tuning. Each child process uses one PyTorch thread.
     """
     executor = (
         nullcontext()

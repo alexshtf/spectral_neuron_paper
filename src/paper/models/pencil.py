@@ -51,7 +51,13 @@ def init_pencil_(
     With b = 1/√n, we draw cᵢ uniformly from [−b, b] for unrestricted
     features and from [b/2, b] for monotone features. In the latter case
     Aᵢ has positive diagonal entries. Their square roots initialize the
-    diagonal of the trainable triangular factor.
+    diagonal of the trainable triangular factor. All its entries on and
+    below the diagonal can change during training.
+
+    If we change only `n_monotone` and keep the seed fixed, the same
+    random draws produce different shifts cᵢ but identical perturbations
+    Dᵢ. Up to rounding, the two initial predictions therefore differ by
+    a linear function of x and the eigenvalue gaps are unchanged.
     """
     if not isfinite(init_radius) or init_radius <= 0:
         raise ValueError("init_radius must be finite and positive")
