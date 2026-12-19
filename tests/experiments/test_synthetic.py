@@ -87,8 +87,7 @@ def test_learning_rate_selection_is_per_representation_and_uses_validation():
     )
 
     selected = select_evaluations(checkpoints).set_index("model")
-    assert selected.lr.equals(selected.selected_lr)
-    assert selected["selected_lr"].to_dict() == {
+    assert selected["lr"].to_dict() == {
         "symmetric": 0.1,
         "triangular-gram": 0.01,
     }

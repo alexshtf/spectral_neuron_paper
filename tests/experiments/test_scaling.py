@@ -12,14 +12,12 @@ import pandas as pd
 import pytest
 import torch
 
-from paper.experiments import SeedGrid
+from paper.experiments import Run, SeedGrid, select_learning_rates
 from paper.experiments.scaling import (
     RAW_COLUMNS,
     ModelSpec,
     Profile,
-    Run,
     run_one,
-    select_evaluation_runs,
     select_evaluations,
     summarize_results,
 )
@@ -37,16 +35,15 @@ SPECS = ModelSpec.grid(PROFILE)
 
 def test_evaluation_runs_coalesce_checkpoints_with_the_same_learning_rate():
     with pytest.warns(RuntimeWarning, match="nonfinite"):
-        runs = select_evaluation_runs(
-            _tuning(),
-            evaluation_seeds=SeedGrid(
-                data_seeds=range(2, 4),
-                init_seeds=range(5, 6),
-            ),
-            specs=[ModelSpec("spectral", 3)],
+        rates = select_learning_rates(
+            _tuning(), curve_columns=["model", "dim", "train_size"], validation_metric="val_logloss"
         )
+    runs = PROFILE.runs(
+        rates,
+        SeedGrid(data_seeds=range(2, 4), init_seeds=range(5, 6)),
+    )
 
-    observed = {(run.data_seed, run.lr): run.checkpoints for run in runs}
+    observed = {(run.data_seed, run.lr): run.train_sizes for run in runs}
     assert observed == {
         (2, 0.01): (10, 30),
         (2, 0.1): (20,),
@@ -77,11 +74,11 @@ def _tuning() -> pd.DataFrame:
 @pytest.mark.parametrize(("phase", "sizes"), [("tuning", (3, 5, 7)), ("evaluation", (3, 7))])
 def test_scaling_reads_only_the_requested_split_and_checkpoints(phase, sizes):
     task = _RecordingTask()
-    run = Run(0, ModelSpec("linear"), 0.1, 0, sizes)
+    run = Run("linear", 0, 0.1, 0, 0, sizes)
     history = run_one(run, prepare_run=lambda _: (task, torch.nn.Linear(1, 1)), phase=phase)
     assert task.seen == list(range(7))
     assert task.calls == [(phase, size) for size in sizes]
-    assert history.train_size.tolist() == list(sizes)
+    assert [row["train_size"] for row in history] == list(sizes)
 
 
 class _RecordingTask:

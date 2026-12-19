@@ -213,10 +213,10 @@ def test_selected_runs_use_final_validation_lrs_and_evaluation_seed_grid():
     runs = selected_runs(_scaling_results(profile), profile)
 
     assert len(runs) == len(profile.dims) * len(profile.evaluation_seeds)
-    assert {run.checkpoints for run in runs} == {(8,)}
-    assert {(run.model_spec.dim, run.lr) for run in runs} == {(1, 1e-1), (2, 1e-2)}
+    assert {run.train_sizes for run in runs} == {(8,)}
+    assert {(run.dim, run.lr) for run in runs} == {(1, 1e-1), (2, 1e-2)}
     assert {(run.data_seed, run.init_seed) for run in runs} == set(profile.evaluation_seeds)
-    assert all(run.model_spec.variant == "spectral" for run in runs)
+    assert all(run.model == "spectral" for run in runs)
 
 
 def test_selected_runs_reject_a_rate_inconsistent_with_tuning():

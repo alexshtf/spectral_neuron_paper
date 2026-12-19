@@ -31,8 +31,8 @@ from paper.datasets.higgs import (
     HiggsTask,
     prepare_corpus,
 )
-from paper.experiments import SeedGrid, scaling
-from paper.experiments.scaling import Profile, Run
+from paper.experiments import Run, SeedGrid, scaling
+from paper.experiments.scaling import Profile
 from paper.models import (
     SpectralNeuron,
     make_mlp,
@@ -89,12 +89,11 @@ def run_profile(
     )
 
 
-def prepare_run(
-    run: Run[HiggsModelSpec], *, corpus: HiggsCorpus, batch_size: int
-) -> tuple[HiggsTask, nn.Module]:
+def prepare_run(run: Run, *, corpus: HiggsCorpus, batch_size: int) -> tuple[HiggsTask, nn.Module]:
     """Return the training task and the initialized model for a reproducible HIGGS run."""
+    spec = HiggsModelSpec(run.model, run.dim)
     task = HiggsTask(corpus, run.data_seed, batch_size)
-    model = make_seeded_model(run.model_spec.make_model, seed=run.init_seed)
+    model = make_seeded_model(spec.make_model, seed=run.init_seed)
     return task, model
 
 

@@ -21,11 +21,10 @@ import pandas as pd
 from torch import nn
 
 from paper.experiments import (
+    Run,
     SeedGrid,
     TuningGrid,
     experiment_parser,
-    run_many,
-    select_learning_rates,
 )
 from paper.models import (
     SmoothMinMax,
@@ -93,43 +92,13 @@ def run_grid(
     the selected rates with the evaluation seeds. The result includes
     one row per fit from both phases.
     """
-    fit = partial(run_one, experiment=experiment, profile=profile, prepare_task=prepare_task)
-    run_phase = partial(_run_phase, fit, workers=workers, progress=progress)
-
-    candidates = [
-        Run(size, dim, arm, lr, seed, init)
-        for size, dim, arm, lr, (seed, init) in product(
-            profile.train_sizes,
-            profile.dims,
-            arms,
-            profile.lrs,
-            profile.tuning_seeds,
-        )
-    ]
-    tuning = run_phase(candidates, evaluation=False)
-    rates = experiment.select_learning_rates(tuning)
-    choices = rates[[*experiment.curve_columns, "selected_lr"]]
-    selected = [
-        Run(size, dim, Arm(model), lr, seed, init)
-        for size, dim, model, lr in choices.itertuples(index=False)
-        for seed, init in profile.evaluation_seeds
-    ]
-    evaluation = run_phase(selected, evaluation=True)
-    return pd.concat([tuning, evaluation], ignore_index=True)
-
-
-def _run_phase(
-    fit: Callable, runs: list[Run], *, evaluation: bool, workers: int, progress: bool
-) -> pd.DataFrame:
-    rows = run_many(
-        partial(fit, evaluation=evaluation),
-        runs,
+    return profile.run(
+        list(product(arms, profile.dims)),
+        partial(run_one, experiment=experiment, profile=profile, prepare_task=prepare_task),
+        validation_metric=experiment.objective.validation_metric,
         workers=workers,
         progress=progress,
-        unit="fit",
-        desc="Evaluation (retrain + test)" if evaluation else "Tuning (validation)",
-    )
-    return pd.DataFrame(rows)
+    ).rename(columns={"train_size": experiment.size_column})
 
 
 def run_one(
@@ -138,21 +107,23 @@ def run_one(
     experiment: Experiment,
     prepare_task: Callable,
     profile: Profile,
-    evaluation: bool,
-) -> dict:
+    phase: str,
+) -> list[dict]:
     """Fit one model and report its best validation score and training duration.
 
     For evaluation runs, we also measure test performance after restoring
     the model with the lowest finite validation score.
     """
+    (size,) = run.train_sizes
+    arm = Arm(run.model)
     task, validation, test = prepare_task(
-        run.size,
+        size,
         seed=run.data_seed,
         batch_size=profile.batch_size,
-        evaluation=evaluation,
+        evaluation=phase == "evaluation",
     )
     model = make_seeded_model(
-        run.arm.make_model,
+        arm.make_model,
         experiment.num_features,
         run.dim,
         seed=run.init_seed,
@@ -170,31 +141,15 @@ def run_one(
     )
     if test is not None:
         result.update(test.evaluate(model))
-    return {
-        "phase": "evaluation" if evaluation else "tuning",
-        experiment.size_column: run.size,
-        "train_rows": len(task.features),
-        "model": run.arm.value,
-        "dim": run.dim,
-        "n_monotone": run.arm.n_monotone,
-        "num_parameters": count_parameters(model),
-        "data_seed": run.data_seed,
-        "init_seed": run.init_seed,
-        "lr": run.lr,
-        **result,
-    }
-
-
-@dataclass(frozen=True)
-class Run:
-    """The model, sample size, learning rate and pair of random seeds for one fit."""
-
-    size: int
-    dim: int
-    arm: Arm
-    lr: float
-    data_seed: int
-    init_seed: int
+    return [
+        run.record(
+            train_size=size,
+            train_rows=len(task.features),
+            n_monotone=arm.n_monotone,
+            num_parameters=count_parameters(model),
+            **result,
+        )
+    ]
 
 
 @dataclass(frozen=True)
@@ -209,17 +164,6 @@ class Experiment:
     num_features: int
     objective: Objective
     min_delta: float
-
-    def select_learning_rates(self, tuning):
-        return select_learning_rates(
-            tuning,
-            curve_columns=self.curve_columns,
-            validation_metric=self.objective.validation_metric,
-        )
-
-    @property
-    def curve_columns(self) -> list[str]:
-        return [self.size_column, "dim", "model"]
 
 
 def select_evaluations(

@@ -226,9 +226,9 @@ def summarize_results(raw: pd.DataFrame, profile: Profile) -> pd.DataFrame:
     checkpoints = select_checkpoints(raw)
     return summarize_quantiles(
         select_evaluations(checkpoints),
-        group_columns=(*CURVE_COLUMNS, "selected_lr"),
+        group_columns=(*CURVE_COLUMNS, "lr"),
         metrics=("test_rmse",),
-    )
+    ).rename(columns={"lr": "selected_lr"})
 
 
 def validate_raw(raw: pd.DataFrame, profile: Profile) -> None:
@@ -279,8 +279,7 @@ def select_evaluations(checkpoints: pd.DataFrame) -> pd.DataFrame:
     )
     return checkpoints.merge(
         learning_rates,
-        left_on=[*CURVE_COLUMNS, "lr"],
-        right_on=[*CURVE_COLUMNS, "selected_lr"],
+        on=[*CURVE_COLUMNS, "lr"],
         validate="many_to_one",
     )
 

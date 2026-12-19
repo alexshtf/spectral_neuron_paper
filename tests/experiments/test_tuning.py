@@ -22,9 +22,7 @@ def test_learning_rate_selection_uses_median_validation_score_and_lower_ties():
         validation_metric="validation",
     )
 
-    assert selected.to_dict("records") == [
-        {"curve": "a", "selected_lr": 0.01, "median_validation": 1.0}
-    ]
+    assert selected.to_dict("records") == [{"curve": "a", "lr": 0.01, "median_validation": 1.0}]
 
 
 def test_learning_rate_is_rejected_if_any_validation_trial_is_nonfinite():
@@ -43,4 +41,4 @@ def test_learning_rate_is_rejected_if_any_validation_trial_is_nonfinite():
             validation_metric="validation",
         )
 
-    assert selected["selected_lr"].tolist() == [0.1]
+    assert selected["lr"].tolist() == [0.1]

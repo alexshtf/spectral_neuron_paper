@@ -36,6 +36,7 @@ from paper.datasets.higgs import (
 )
 from paper.experiments import (
     DEFAULT_RUNS_DIR,
+    Run,
     experiment_parser,
     result_path,
     run_many,
@@ -48,7 +49,6 @@ from paper.experiments.higgs_scaling import (
 )
 from paper.experiments.scaling import (
     Profile,
-    Run,
     select_evaluations,
 )
 from paper.experiments.tuning import check_grid
@@ -154,7 +154,7 @@ def run_profile(
 def selected_runs(
     scaling_results: pd.DataFrame,
     profile: Profile,
-) -> tuple[Run[HiggsModelSpec], ...]:
+) -> tuple[Run, ...]:
     """Return the spectral evaluation runs at the largest training size in `profile`."""
     spectral = scaling_results.loc[scaling_results.model == "spectral"]
     fits = select_evaluations(spectral, profile, HiggsModelSpec.grid(profile, "spectral"))
@@ -162,9 +162,10 @@ def selected_runs(
     final = fits.loc[fits.train_size == budget].sort_values(["dim", "data_seed", "init_seed"])
     return tuple(
         Run(
+            row.model,
+            row.dim,
+            row.lr,
             row.data_seed,
-            HiggsModelSpec("spectral", row.dim),
-            row.selected_lr,
             row.init_seed,
             (budget,),
         )
@@ -173,7 +174,7 @@ def selected_runs(
 
 
 def run_selected(
-    run: Run[HiggsModelSpec],
+    run: Run,
     *,
     corpus: HiggsCorpus,
     batch_size: int,
@@ -188,7 +189,7 @@ def run_selected(
         task,
         model,
         lr=run.lr,
-        checkpoints=run.checkpoints,
+        checkpoints=run.train_sizes,
         loss=BINARY_OBJECTIVE.loss,
     )
     return deviation_histograms(
@@ -201,7 +202,7 @@ def run_selected(
     ).assign(
         train_pool_size=corpus.train_stop,
         train_size=event["train_size"],
-        dim=run.model_spec.dim,
+        dim=run.dim,
         lr=run.lr,
         data_seed=run.data_seed,
         init_seed=run.init_seed,

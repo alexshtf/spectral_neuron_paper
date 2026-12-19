@@ -30,8 +30,7 @@ from paper.datasets.criteo import (
     prepare_corpus,
     prepare_encoded_data,
 )
-from paper.experiments import SeedGrid, scaling
-from paper.experiments.scaling import Run
+from paper.experiments import Run, SeedGrid, scaling
 from paper.models import (
     FactorizationMachine,
     SparseLinear,
@@ -117,16 +116,17 @@ def run_profile(
 
 
 def prepare_run(
-    run: Run[CriteoModelSpec],
+    run: Run,
     *,
     encoded: dict[PreprocessingKind, EncodedData],
     orders: dict[int, ShuffledEpochs],
     batch_size: int,
 ) -> tuple[CriteoTask, nn.Module]:
     """Return the task with the requested encoding and a classifier sized for its vocabulary."""
-    data = encoded[run.model_spec.preprocessing]
+    spec = CriteoModelSpec(run.model, run.dim)
+    data = encoded[spec.preprocessing]
     task = CriteoTask(data, orders[run.data_seed], batch_size)
-    model = make_seeded_model(run.model_spec.make_model, data.num_features, seed=run.init_seed)
+    model = make_seeded_model(spec.make_model, data.num_features, seed=run.init_seed)
     return task, model
 
 

@@ -30,16 +30,16 @@ from tqdm import tqdm
 
 from paper.datasets import Corpus, default_cache_dir
 from paper.experiments import (
+    Run,
     SeedGrid,
     TuningGrid,
     experiment_parser,
     result_path,
-    run_many,
-    select_learning_rates,
     summarize_quantiles,
     write_results,
 )
 from paper.experiments.results import WRITE_MODES
+from paper.experiments.tuning import CURVE_COLUMNS
 from paper.training import (
     BINARY_OBJECTIVE,
     SplitTask,
@@ -48,7 +48,6 @@ from paper.training import (
     validate_checkpoints,
 )
 
-CURVE_COLUMNS = ["model", "dim", "train_size"]
 TEST_METRICS = ["test_logloss", "test_brier"]
 RAW_COLUMNS = [
     "train_pool_size",
@@ -86,6 +85,21 @@ class Profile(TuningGrid):
             order.prepare(ceil(self.train_sizes[-1] / corpus.train_stop))
         return orders
 
+    def runs(self, rates: pd.DataFrame, seeds: SeedGrid) -> list[Run]:
+        """Group checkpoints that can share a single run at a constant learning rate.
+
+        If validation selects 0.01, 0.03 and 0.01 after 10, 20 and 30
+        batches, one model trains at 0.01 and is tested after batches
+        10 and 30. A second model trains at 0.03 and is tested only after
+        batch 20. We repeat both fits for each pair of seeds.
+        """
+        groups = rates.groupby(["model", "dim", "lr"], sort=False).train_size
+        return [
+            Run(model, dim, lr, data, init, tuple(sorted(sizes)))
+            for (model, dim, lr), sizes in groups
+            for data, init in seeds
+        ]
+
 
 def run_grid(
     profile: Profile,
@@ -103,63 +117,17 @@ def run_grid(
     rates from the fits used for testing. Each row contains only the
     scores measured during that phase.
     """
-    run_phase = partial(
-        _run_phase,
-        prepare_run=prepare_run,
+    results = profile.run(
+        [(spec.variant, spec.dim) for spec in specs],
+        partial(run_one, prepare_run=prepare_run),
+        validation_metric=BINARY_OBJECTIVE.validation_metric,
         workers=workers,
-        progress=progress,
-        progress_file=progress_file,
-    )
-    seeds = profile.tuning_seeds
-    candidates = [
-        Run(data, spec, lr, init, profile.train_sizes)
-        for data, spec, lr, init in product(seeds.data_seeds, specs, profile.lrs, seeds.init_seeds)
-    ]
-    tuning = run_phase("tuning", candidates)
-    selected = select_evaluation_runs(tuning, profile.evaluation_seeds, specs)
-    evaluation = run_phase("evaluation", selected)
-    results = pd.concat([tuning, evaluation], ignore_index=True)
-    return results.assign(train_pool_size=train_pool_size).loc[:, RAW_COLUMNS]
-
-
-def select_evaluation_runs[T: ModelSpec](
-    tuning: pd.DataFrame,
-    evaluation_seeds: SeedGrid,
-    specs: Sequence[T],
-) -> tuple[Run[T], ...]:
-    """Group checkpoints that can share a single run at a constant learning rate.
-
-    Suppose validation selects 0.01, 0.03 and 0.01 after 10, 20 and 30
-    batches, respectively. For each pair of evaluation seeds we train one
-    model at 0.01 and test it after batches 10 and 30. A second model
-    trains at 0.03 and is tested only after batch 20.
-    """
-    models = {(spec.variant, spec.dim): spec for spec in specs}
-    rates = select_learning_rates(
-        tuning, curve_columns=CURVE_COLUMNS, validation_metric=BINARY_OBJECTIVE.validation_metric
-    )
-    groups = rates.groupby(["model", "dim", "selected_lr"], sort=False).train_size
-    return tuple(
-        Run(data, models[model, dim], lr, init, tuple(sorted(sizes)))
-        for (model, dim, lr), sizes in groups
-        for data, init in evaluation_seeds
-    )
-
-
-def _run_phase(phase, runs, *, prepare_run, workers, progress, progress_file):
-    desc = "Tuning (train + validation)" if phase == "tuning" else "Evaluation (retrain + test)"
-    frames = run_many(
-        partial(run_one, prepare_run=prepare_run, phase=phase),
-        runs,
-        workers=workers,
-        desc=desc,
-        unit="trajectory",
         progress=progress,
         progress_file=progress_file,
     )
     if progress:
-        _report_timings(phase, frames, progress_file)
-    return pd.concat(frames, ignore_index=True)
+        _report_timings(results, progress_file)
+    return results.assign(train_pool_size=train_pool_size).loc[:, RAW_COLUMNS]
 
 
 def run_one(run: Run, *, prepare_run: Callable[[Run], tuple[SplitTask, nn.Module]], phase: str):
@@ -175,51 +143,27 @@ def run_one(run: Run, *, prepare_run: Callable[[Run], tuple[SplitTask, nn.Module
     else:
         metrics = evaluate_on("test", task.test_batches, objective.test)
     events = fts.pipe(
-        train_events(task, model, lr=run.lr, checkpoints=run.checkpoints, loss=objective.loss),
+        train_events(task, model, lr=run.lr, checkpoints=run.train_sizes, loss=objective.loss),
         fts.augment(metrics),
     )
-    return fts.collect_pd(events).assign(
-        phase=phase,
-        data_seed=run.data_seed,
-        init_seed=run.init_seed,
-        lr=run.lr,
-        model=run.model_spec.variant,
-        dim=run.model_spec.dim,
-    )
+    return [run.record(**row) for row in fts.collect(events)]
 
 
-def _report_timings(
-    phase: str,
-    results: list[pd.DataFrame],
-    progress_file: TextIO | None,
-) -> None:
-    """Report the total time workers spent on training and evaluation.
-
-    The times at successive checkpoints are cumulative, so each run
-    contributes only its final reading. The sum can exceed wall-clock
-    time when several workers run in parallel.
-    """
-    evaluation_prefix = "val" if phase == "tuning" else "test"
-    train_seconds = sum(result["train_seconds"].iloc[-1] for result in results)
-    evaluation_seconds = sum(result[f"{evaluation_prefix}_seconds"].iloc[-1] for result in results)
-    evaluation = "validation" if evaluation_prefix == "val" else "test"
-    tqdm.write(
-        f"{phase.title()} aggregate trajectory time: "
-        f"training={timedelta(seconds=round(train_seconds))}, "
-        f"{evaluation}={timedelta(seconds=round(evaluation_seconds))}",
-        file=sys.stderr if progress_file is None else progress_file,
-    )
-
-
-@dataclass(frozen=True)
-class Run[T]:
-    """One fit with a fixed learning rate, training order and initialization."""
-
-    data_seed: int
-    model_spec: T
-    lr: float
-    init_seed: int
-    checkpoints: tuple[int, ...]
+def _report_timings(results: pd.DataFrame, progress_file: TextIO | None) -> None:
+    """Sum the final cumulative times across fits, including parallel workers."""
+    runs = ["phase", "model", "dim", "lr", "data_seed", "init_seed"]
+    final = results.drop_duplicates(runs, keep="last")
+    for phase, metric, split in (
+        ("tuning", "val_seconds", "validation"),
+        ("evaluation", "test_seconds", "test"),
+    ):
+        fits = final.loc[final.phase == phase]
+        train_time = timedelta(seconds=round(fits.train_seconds.sum()))
+        score_time = timedelta(seconds=round(fits[metric].sum()))
+        tqdm.write(
+            f"{phase.title()} aggregate trajectory time: training={train_time}, {split}={score_time}",
+            file=progress_file or sys.stderr,
+        )
 
 
 @dataclass(frozen=True)
@@ -271,9 +215,9 @@ def summarize_results(
     """Return the median and quartiles of the test scores across evaluation runs."""
     return summarize_quantiles(
         select_evaluations(raw, profile, specs),
-        group_columns=["train_pool_size", *CURVE_COLUMNS, "selected_lr"],
+        group_columns=["train_pool_size", *CURVE_COLUMNS, "lr"],
         metrics=TEST_METRICS,
-    )
+    ).rename(columns={"lr": "selected_lr"})
 
 
 def select_evaluations(

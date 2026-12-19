@@ -16,12 +16,18 @@ the saved tuning runs before reporting test scores.
 """
 
 import warnings
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
-from itertools import product
+from functools import partial
+from itertools import chain, product
+from typing import TextIO
 
 import numpy as np
 import pandas as pd
+
+from .runner import run_many
+
+CURVE_COLUMNS = ["model", "dim", "train_size"]
 
 
 @dataclass(frozen=True)
@@ -43,6 +49,33 @@ class SeedGrid:
 
 
 @dataclass(frozen=True)
+class Run:
+    """One model trained at a constant learning rate with a fixed pair of seeds.
+
+    On NIST and rainfall, `train_sizes` contains one sample size. On HIGGS
+    and Criteo a fit can supply scores at several checkpoints.
+    """
+
+    model: str
+    dim: int
+    lr: float
+    data_seed: int
+    init_seed: int
+    train_sizes: tuple[int, ...]
+
+    def record(self, **measurements) -> dict:
+        """Identify a set of measurements by the model, learning rate and seeds."""
+        return dict(
+            model=self.model,
+            dim=self.dim,
+            lr=self.lr,
+            data_seed=self.data_seed,
+            init_seed=self.init_seed,
+            **measurements,
+        )
+
+
+@dataclass(frozen=True)
 class TuningGrid:
     """The settings for learning rate selection and evaluation.
 
@@ -55,6 +88,56 @@ class TuningGrid:
     lrs: tuple[float, ...]
     tuning_seeds: SeedGrid
     evaluation_seeds: SeedGrid
+
+    def run(
+        self,
+        models: Sequence[tuple[str, int]],
+        fit: Callable,
+        *,
+        validation_metric: str,
+        workers: int,
+        progress: bool,
+        progress_file: TextIO | None = None,
+    ) -> pd.DataFrame:
+        """Tune each model at each size and retrain at the selected learning rates.
+
+        A row in `rates` specifies a model, dimension, training size and
+        learning rate. The study's `runs` method decides which of these
+        measurements can come from the same fit. Both phases use the
+        same rule and differ only in the rates, seeds and scores requested.
+        """
+
+        def run_phase(phase, rates, seeds):
+            runs = self.runs(rates, seeds)
+            histories = run_many(
+                partial(fit, phase=phase),
+                runs,
+                workers=workers,
+                desc=phase.title(),
+                unit="fit",
+                progress=progress,
+                progress_file=progress_file,
+            )
+            return pd.DataFrame.from_records(chain.from_iterable(histories)).assign(phase=phase)
+
+        candidates = pd.DataFrame(
+            [(*model, size, lr) for model, size, lr in product(models, self.train_sizes, self.lrs)],
+            columns=[*CURVE_COLUMNS, "lr"],
+        )
+        tuning = run_phase("tuning", candidates, self.tuning_seeds)
+        rates = select_learning_rates(
+            tuning, curve_columns=CURVE_COLUMNS, validation_metric=validation_metric
+        )
+        evaluation = run_phase("evaluation", rates, self.evaluation_seeds)
+        return pd.concat([tuning, evaluation], ignore_index=True)
+
+    def runs(self, rates: pd.DataFrame, seeds: SeedGrid) -> list[Run]:
+        """Fit each sample size independently, using all pairs of seeds at every rate."""
+        return [
+            Run(row.model, row.dim, row.lr, data, init, (row.train_size,))
+            for row in rates.itertuples()
+            for data, init in seeds
+        ]
 
     def select_evaluations(
         self,
@@ -81,10 +164,10 @@ class TuningGrid:
         rates = select_learning_rates(
             tuning, curve_columns=curves, validation_metric=validation_metric
         )
-        fits = fits.merge(rates, on=curves, validate="many_to_one")
-        if not fits.lr.eq(fits.selected_lr).all():
+        selected = fits.merge(rates, on=[*curves, "lr"], validate="many_to_one")
+        if len(selected) != len(fits):
             raise ValueError("evaluation learning rates differ from the selected learning rates")
-        return fits
+        return selected
 
     def _check_fits(self, tuning, fits, models, size_column):
         """Check for all candidate rates per seed pair in tuning and exactly one in evaluation."""
@@ -131,7 +214,7 @@ def select_learning_rates(
     """Return the rate with the lowest median validation score in each group.
 
     The columns in `curve_columns` identify the groups. The result reports
-    `selected_lr` and its median score, for example `median_val_rmse`.
+    `lr` and its median score, for example `median_val_rmse`.
     Ties go to the smaller rate. Any nonfinite score disqualifies that
     rate within the group. If no eligible rate remains, the function
     raises `ValueError`.
@@ -159,6 +242,4 @@ def select_learning_rates(
     missing = best.loc[best.score.isna(), curves]
     if not missing.empty:
         raise ValueError(f"no finite validation candidate for {missing.to_dict('records')}")
-    return best.drop(columns="eligible").rename(
-        columns={"lr": "selected_lr", "score": f"median_{validation_metric}"}
-    )
+    return best.drop(columns="eligible").rename(columns={"score": f"median_{validation_metric}"})
