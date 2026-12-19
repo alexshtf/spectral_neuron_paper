@@ -5,6 +5,7 @@ when training stops.
 """
 
 from dataclasses import replace
+from math import isfinite
 
 import pytest
 import torch
@@ -47,6 +48,8 @@ def _train_epochs(data):
     [
         ([0.6, 0.3, 0.4, 0.5], 2),
         ([0.6, 0.3, float("nan"), float("inf")], 2),
+        # The first finite score establishes a reference even if the first check failed.
+        ([float("nan"), 0.3, 0.4, 0.5], 2),
         # A tiny improvement updates the snapshot without resetting patience.
         ([0.6, 0.3, 0.29999, 0.29999], 3),
     ],
@@ -71,6 +74,6 @@ def test_stopping_restores_validation_minimum(scores, best_epoch):
     )
     assert result["steps_trained"] == 4
     assert result["best_epoch"] == best_epoch
-    assert result["val_logloss"] == min(scores)
+    assert result["val_logloss"] == min(filter(isfinite, scores))
     assert not result["reached_cap"]
     torch.testing.assert_close(model.weight, checkpoints[best_epoch - 1])

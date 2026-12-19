@@ -16,7 +16,7 @@ final validation check.
 
 from dataclasses import dataclass
 from itertools import islice
-from math import ceil, isfinite
+from math import ceil, inf, isfinite
 
 import fitstream as fts
 import torch
@@ -65,8 +65,8 @@ class EarlyStopping:
             islice(epochs, interval - 1, None, interval),
             fts.take(self.max_checks),
             fts.augment(evaluate_on("val", validation, objective.validation)),
-            fts.early_stop(metric, patience=self.patience, min_delta=self.min_delta),
             fts.augment(_finite_snapshots(metric)),
+            fts.early_stop(metric, patience=self.patience, min_delta=self.min_delta),
         )
         score, best_epoch, last_epoch = _restore_best(model, checks, metric)
         return {
@@ -95,14 +95,16 @@ def _train_epochs(task: TensorTask | ResampledTask, model: nn.Module, *, lr: flo
 def _finite_snapshots(metric: str):
     """Pass only finite validation scores to `fts.best_model`.
 
-    After a finite reference score, `NaN` and positive infinity still
-    count toward the early stopping limit. Neither can replace the
-    previously saved state.
+    We use positive infinity for a failed check. If the first score
+    is NaN, a direct comparison with it would prevent any later score
+    from resetting the patience counter.
     """
     best_model = fts.best_model(metric)
 
     def snapshot(event):
-        return best_model(event) if isfinite(event[metric]) else {"best_state": None}
+        if isfinite(event[metric]):
+            return best_model(event)
+        return {metric: inf, "best_state": None}
 
     return snapshot
 
@@ -121,7 +123,7 @@ def _restore_best(model: nn.Module, events, metric: str) -> tuple[float, int, in
     model.load_state_dict(best["best_state"])
 
     # Ties go to the earliest check, matching best_model's strict improvement rule.
-    score, epoch = min((row[metric], row["step"]) for row in history if isfinite(row[metric]))
+    score, epoch = min((row[metric], row["step"]) for row in history)
     return score, epoch, history[-1]["step"]
 
 
