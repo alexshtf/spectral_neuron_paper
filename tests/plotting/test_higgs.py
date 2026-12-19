@@ -5,7 +5,8 @@ from paper.plotting import (
     plot_higgs_models_by_dimension,
     plot_higgs_spectral_dimensions,
 )
-from paper.plotting.higgs import _higgs_capacity_title, _matched_model_curves
+from paper.plotting._common import matched_curves
+from paper.plotting.higgs import _HIGGS_MODEL_STYLES, _higgs_capacity_title
 
 
 def _higgs_summary() -> pd.DataFrame:
@@ -71,7 +72,7 @@ def _legend_labels(fig) -> list[str]:
 
 
 def test_matched_model_curves_replicate_only_the_linear_baseline():
-    faceted = _matched_model_curves(_higgs_summary(), [3, 5])
+    faceted, _ = matched_curves(_higgs_summary(), _HIGGS_MODEL_STYLES)
 
     linears = faceted.loc[faceted["model"] == "linear"]
     assert set(linears["dimension"]) == {3, 5}

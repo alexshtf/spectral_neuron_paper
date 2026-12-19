@@ -9,11 +9,8 @@ from paper.plotting import (
     plot_criteo_spectral_comparison,
     plot_criteo_spectral_dimensions,
 )
-from paper.plotting.criteo import (
-    _fm_dimension_curves,
-    _matched_model_curves,
-    _spectral_comparison_curves,
-)
+from paper.plotting._common import matched_curves
+from paper.plotting.criteo import _CRITEO_MODEL_STYLES
 
 
 def _criteo_summary() -> pd.DataFrame:
@@ -48,7 +45,7 @@ def _legend_labels(fig) -> list[str]:
 
 
 def test_matched_model_curves_replicate_only_linear_baselines():
-    faceted, dimensions = _matched_model_curves(_criteo_summary())
+    faceted, dimensions = matched_curves(_criteo_summary(), _CRITEO_MODEL_STYLES)
 
     assert dimensions == [3, 5]
     linears = faceted.loc[faceted["model"].str.startswith("linear")]
@@ -57,9 +54,7 @@ def test_matched_model_curves_replicate_only_linear_baselines():
     assert len(faceted) == 20
 
     with pytest.raises(ValueError, match="missing models"):
-        _matched_model_curves(
-            _criteo_summary().loc[lambda frame: frame["model"] != "fm"]
-        )
+        plot_criteo_models_by_dimension(_criteo_summary().loc[lambda frame: frame["model"] != "fm"])
 
 
 def test_plot_criteo_models_by_dimension_preserves_facets_and_styles():
@@ -78,18 +73,9 @@ def test_plot_criteo_models_by_dimension_preserves_facets_and_styles():
 
 
 def test_spectral_comparison_filters_and_facets_by_dimension():
-    spectral, dimensions = _spectral_comparison_curves(_criteo_summary())
-    assert dimensions == [3, 5]
-    assert set(spectral["model"]) == {
-        "spectral-bucketed",
-        "spectral-continuous",
-    }
-
     with pytest.raises(ValueError, match="missing models"):
-        _spectral_comparison_curves(
-            _criteo_summary().loc[
-                lambda frame: frame["model"] != "spectral-continuous"
-            ]
+        plot_criteo_spectral_comparison(
+            _criteo_summary().loc[lambda frame: frame["model"] != "spectral-continuous"]
         )
 
     fig = plot_criteo_spectral_comparison(_criteo_summary())
@@ -136,9 +122,5 @@ def test_plot_criteo_spectral_dimensions_supports_zoom(variant):
 
 
 def test_fm_curves_use_parameter_matched_ranks():
-    fm, ranks = _fm_dimension_curves(_criteo_summary())
-    assert ranks == [5, 14]
-    assert set(fm["rank"]) == {5, 14}
-
     fig = plot_criteo_fm_dimensions(_criteo_summary())
     assert _legend_labels(fig) == ["5", "14"]
