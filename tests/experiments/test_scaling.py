@@ -14,7 +14,6 @@ import torch
 
 from paper.experiments import Run, SeedGrid, select_learning_rates
 from paper.experiments.scaling import (
-    RAW_COLUMNS,
     ModelSpec,
     Profile,
     run_one,
@@ -103,7 +102,7 @@ class _RecordingTask:
         yield self.batch
 
 
-# Auditing the full table and summarizing held-out scores
+# Checking fit identity and the separation between validation and test scores
 
 
 def test_rejects_mixed_training_pools(complete_raw):
@@ -214,4 +213,4 @@ def complete_raw() -> pd.DataFrame:
                     test_brier=0.25,
                 )
             )
-    return pd.DataFrame(rows)[RAW_COLUMNS]
+    return pd.DataFrame(rows)

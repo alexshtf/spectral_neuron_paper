@@ -42,8 +42,6 @@ from paper.models import (
 )
 
 _MLP_DEPTHS = {"mlp-1": 1, "mlp-2": 2, "mlp-3": 3}
-
-
 DEFAULT_CHUNK_SIZE = 250_000
 
 
@@ -140,7 +138,9 @@ class HiggsModelSpec(scaling.ModelSpec):
 
     @property
     def depth(self) -> int:
-        return _MLP_DEPTHS.get(self.model, 0)
+        if self.model in ("linear", "spectral"):
+            return 0
+        return _MLP_DEPTHS[self.model]
 
 
 PROFILES: dict[str, Profile] = {

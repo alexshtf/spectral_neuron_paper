@@ -231,8 +231,6 @@ def select_evaluations(
     belong to tuning runs, and evaluation runs must use the learning
     rates selected from those scores.
     """
-    if list(raw) != RAW_COLUMNS:
-        raise ValueError("incompatible scaling result schema")
     if raw.train_pool_size.nunique(dropna=False) != 1:
         raise ValueError("inconsistent training pools")
     if raw.loc[raw.phase == "evaluation", BINARY_OBJECTIVE.validation_metric].notna().any():

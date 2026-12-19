@@ -94,11 +94,7 @@ def run_profile(
     )
     profile.prepare_orders(corpus)
     encoded_data: dict[PreprocessingKind, EncodedData] = {
-        kind: prepare_encoded_data(
-            corpus,
-            path,
-            progress=progress,
-        )
+        kind: prepare_encoded_data(corpus, path, progress=progress)
         for kind, path in preprocessor_paths.items()
     }
 
@@ -155,7 +151,9 @@ class CriteoModelSpec(scaling.ModelSpec):
             return SparseLinear(num_features, NUM_FIELDS)
         if self.model == "fm":
             return FactorizationMachine(num_features, NUM_FIELDS, matched_fm_rank(self.dim))
-        return SparseSpectralNeuron(num_features, NUM_FIELDS, self.dim)
+        if self.model in self.scaled:
+            return SparseSpectralNeuron(num_features, NUM_FIELDS, self.dim)
+        raise ValueError(f"unknown Criteo model {self.model!r}")
 
 
 PROFILES: dict[str, Profile] = {
