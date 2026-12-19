@@ -3,14 +3,13 @@
 import argparse
 from io import BytesIO
 from pathlib import Path
-from tempfile import TemporaryDirectory
-from urllib.request import urlopen
 from zipfile import ZipFile
 
 import numpy as np
 import pandas as pd
 from tqdm import tqdm
 
+from paper.io import download_zip, write_dataset
 
 DEFAULT_DIR = Path.home() / "datasets/rainfall"
 SOURCE = "https://collaboration.cmc.ec.gc.ca/cmc/climate/Engineer_Climate/IDF"
@@ -24,28 +23,6 @@ CITATION = """@misc{eccc2025idf,
   url = {https://collaboration.cmc.ec.gc.ca/cmc/climate/Engineer_Climate/IDF/}
 }
 """
-
-
-def download(directory: Path) -> Path:
-    path = directory / "raw" / ARCHIVE
-    if path.exists():
-        return path
-
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=path.parent) as tmp:
-        partial = Path(tmp) / ARCHIVE
-        with urlopen(f"{SOURCE}/{ARCHIVE}", timeout=120) as response:
-            with partial.open("wb") as stream, tqdm(
-                total=response.length, unit="B", unit_scale=True, desc="ECCC IDF"
-            ) as progress:
-                while chunk := response.read(1024**2):
-                    stream.write(chunk)
-                    progress.update(len(chunk))
-        with ZipFile(partial) as archive:
-            if archive.testzip() is not None:
-                raise ValueError(f"Corrupt archive: {ARCHIVE}")
-        partial.replace(path)
-    return path
 
 
 def station_locations(archive: ZipFile) -> pd.DataFrame:
@@ -117,13 +94,10 @@ def read_rainfall(path: Path) -> pd.DataFrame:
 
 
 def prepare(directory: Path) -> None:
-    data = read_rainfall(download(directory))
+    archive = download_zip(directory / "raw" / ARCHIVE, lambda: f"{SOURCE}/{ARCHIVE}")
+    data = read_rainfall(archive)
     output = directory / "annual_maxima.parquet"
-    with TemporaryDirectory(dir=directory) as tmp:
-        partial = Path(tmp) / output.name
-        data.to_parquet(partial, compression="zstd", index=False)
-        partial.replace(output)
-    (directory / "citation.bib").write_text(CITATION)
+    write_dataset(data, output, CITATION)
     n_stations = data.station_id.nunique()
     print(f"{len(data):,} annual maxima from {n_stations} stations saved to {output}")
 
