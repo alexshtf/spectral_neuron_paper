@@ -21,7 +21,7 @@ from functools import partial
 from itertools import product
 from math import ceil
 from pathlib import Path
-from typing import ClassVar, Self, TextIO
+from typing import ClassVar, Self
 
 import fitstream as fts
 import pandas as pd
@@ -109,7 +109,6 @@ def run_grid(
     train_pool_size: int,
     workers: int,
     progress: bool,
-    progress_file: TextIO | None,
 ) -> pd.DataFrame:
     """Tune and evaluate the requested classifiers, returning one row per checkpoint.
 
@@ -123,10 +122,9 @@ def run_grid(
         validation_metric=BINARY_OBJECTIVE.validation_metric,
         workers=workers,
         progress=progress,
-        progress_file=progress_file,
     )
     if progress:
-        _report_timings(results, progress_file)
+        _report_timings(results)
     return results.assign(train_pool_size=train_pool_size).loc[:, RAW_COLUMNS]
 
 
@@ -149,7 +147,7 @@ def run_one(run: Run, *, prepare_run: Callable[[Run], tuple[SplitTask, nn.Module
     return [run.record(**row) for row in fts.collect(events)]
 
 
-def _report_timings(results: pd.DataFrame, progress_file: TextIO | None) -> None:
+def _report_timings(results: pd.DataFrame) -> None:
     """Sum the final cumulative times across fits, including parallel workers."""
     runs = ["phase", "model", "dim", "lr", "data_seed", "init_seed"]
     final = results.drop_duplicates(runs, keep="last")
@@ -162,7 +160,7 @@ def _report_timings(results: pd.DataFrame, progress_file: TextIO | None) -> None
         score_time = timedelta(seconds=round(fits[metric].sum()))
         tqdm.write(
             f"{phase.title()} aggregate trajectory time: training={train_time}, {split}={score_time}",
-            file=progress_file or sys.stderr,
+            file=sys.stderr,
         )
 
 

@@ -19,7 +19,7 @@ import argparse
 from collections.abc import Iterable
 from functools import partial
 from pathlib import Path
-from typing import TextIO, cast
+from typing import cast
 
 import numpy as np
 import pandas as pd
@@ -39,7 +39,7 @@ from paper.experiments import (
     Run,
     experiment_parser,
     result_path,
-    run_many,
+    worker_pool,
     write_results,
 )
 from paper.experiments.higgs_scaling import (
@@ -105,7 +105,6 @@ def run_profile(
     ratio_bins: int = RATIO_BINS,
     perturbation_seed: int = PERTURBATION_SEED,
     progress: bool = False,
-    progress_file: TextIO | None = None,
 ) -> pd.DataFrame:
     """Reproduce the selected HIGGS fits and apply the same perturbations to each model.
 
@@ -121,7 +120,6 @@ def run_profile(
         layout=layout,
         chunk_size=chunk_size,
         progress=progress,
-        progress_file=progress_file,
     )
     spectral_pool_sizes = set(
         scaling_results.loc[scaling_results["model"] == "spectral", "train_pool_size"]
@@ -139,15 +137,8 @@ def run_profile(
         ratio_bins=ratio_bins,
         perturbation_seed=perturbation_seed,
     )
-    results = run_many(
-        run,
-        runs,
-        workers=workers,
-        desc="Train + perturb",
-        unit="model",
-        progress=progress,
-        progress_file=progress_file,
-    )
+    with worker_pool(workers, progress=progress) as run_many:
+        results = run_many(run, runs, desc="Train + perturb")
     return pd.concat(results, ignore_index=True)
 
 

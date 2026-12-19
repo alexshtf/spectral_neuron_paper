@@ -10,7 +10,7 @@ table.
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import NamedTuple, TextIO
+from typing import NamedTuple
 
 import numpy as np
 
@@ -30,7 +30,6 @@ def prepare_encoded_data(
     *,
     chunk_size: int = ENCODED_CHUNK_SIZE,
     progress: bool = False,
-    progress_file: TextIO | None = None,
 ) -> EncodedData:
     """Encode the corpus in chunks and return the locations of the saved arrays.
 
@@ -48,7 +47,7 @@ def prepare_encoded_data(
         raise ValueError("per-field feature ids do not fit in uint16")
 
     root = preprocessor_path.parent
-    encoder = _SplitEncoder(corpus, preprocessor, chunk_size, Progress(progress, progress_file))
+    encoder = _SplitEncoder(corpus, preprocessor, chunk_size, Progress(progress))
     return EncodedData(
         num_features=preprocessor.num_features,
         field_offsets=tuple(map(int, preprocessor.field_offsets)),

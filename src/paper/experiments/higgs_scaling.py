@@ -17,7 +17,6 @@ The profile specifies the matrix dimensions to compare.
 
 from functools import partial
 from pathlib import Path
-from typing import TextIO
 
 import numpy as np
 import pandas as pd
@@ -60,7 +59,6 @@ def run_profile(
     workers: int = 1,
     variant: str | None = None,
     progress: bool = False,
-    progress_file: TextIO | None = None,
 ) -> pd.DataFrame:
     """Train and evaluate the HIGGS classifiers in `profile`.
 
@@ -75,7 +73,6 @@ def run_profile(
         layout=layout,
         chunk_size=chunk_size,
         progress=progress,
-        progress_file=progress_file,
     )
     profile.prepare_orders(corpus)
     return scaling.run_grid(
@@ -85,7 +82,6 @@ def run_profile(
         train_pool_size=corpus.train_stop,
         workers=workers,
         progress=progress,
-        progress_file=progress_file,
     )
 
 

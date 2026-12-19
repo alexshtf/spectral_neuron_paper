@@ -17,7 +17,7 @@ from collections.abc import Collection, Iterable
 from compression import zstd
 from dataclasses import dataclass
 from pathlib import Path
-from typing import ClassVar, Literal, TextIO
+from typing import ClassVar, Literal
 
 import numpy as np
 
@@ -45,7 +45,6 @@ def fit_preprocessors(
     sample_seed: int,
     min_count: int,
     progress: bool = False,
-    progress_file: TextIO | None = None,
 ) -> dict[PreprocessingKind, Path]:
     """Fit the requested encodings and return the path to each set of parameters.
 
@@ -59,7 +58,7 @@ def fit_preprocessors(
     paths: dict[PreprocessingKind, Path] = {
         kind: corpus.cache_dir / f"{kind}_{sample}" / "parameters.pkl.zstd" for kind in kinds
     }
-    report = Progress(progress, progress_file)
+    report = Progress(progress)
     missing_kinds: list[PreprocessingKind] = []
     for kind, path in paths.items():
         if path.exists():

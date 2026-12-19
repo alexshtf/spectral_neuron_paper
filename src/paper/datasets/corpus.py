@@ -12,7 +12,6 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import TextIO
 
 import numpy as np
 from tqdm import tqdm
@@ -90,11 +89,10 @@ class Progress:
     """Optional progress reports for reading, preprocessing and reusing cached data."""
 
     enabled: bool
-    file: TextIO | None = None
 
     def cached(self, name: str, rows: int) -> None:
         if self.enabled:
-            tqdm.write(f"{name}: {rows:,} rows (cached)", file=self.file or sys.stderr)
+            tqdm.write(f"{name}: {rows:,} rows (cached)", file=sys.stderr)
 
     def rows(self, name: str, total: int | None = None):
         return tqdm(
@@ -103,7 +101,6 @@ class Progress:
             unit="rows",
             unit_scale=True,
             disable=not self.enabled,
-            file=self.file,
             dynamic_ncols=True,
         )
 
@@ -113,6 +110,5 @@ class Progress:
             desc=name,
             unit="field",
             disable=not self.enabled,
-            file=self.file,
             dynamic_ncols=True,
         )

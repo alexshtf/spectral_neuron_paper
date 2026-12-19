@@ -7,7 +7,6 @@ between validation and testing.
 
 import pickle
 from compression import zstd
-from io import StringIO
 from pathlib import Path
 
 import numpy as np
@@ -152,20 +151,18 @@ def _compress_zstd(path: Path) -> Path:
     return compressed
 
 
-def test_prepare_corpus_reuses_a_valid_cache_and_reports_progress(tmp_path):
+def test_prepare_corpus_reuses_a_valid_cache_and_reports_progress(tmp_path, capsys):
     raw_path, cache_dir, corpus, _ = _prepare(tmp_path)
-    output = StringIO()
 
     cached = prepare_corpus(
         raw_path,
         cache_dir,
         layout=TINY_LAYOUT,
         progress=True,
-        progress_file=output,
     )
 
     assert cached == corpus
-    assert "HIGGS corpus: 12 rows (cached)" in output.getvalue()
+    assert "HIGGS corpus: 12 rows (cached)" in capsys.readouterr().err
 
 
 def test_open_rejects_a_different_layout(tmp_path):

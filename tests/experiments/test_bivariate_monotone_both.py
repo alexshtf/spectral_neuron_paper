@@ -1,14 +1,13 @@
 """Serial and parallel fits must agree for surfaces constrained in both coordinates."""
 
 from dataclasses import replace
-from io import StringIO
 
 import pandas as pd
 
 from paper.experiments import bivariate_monotone_both, synthetic
 
 
-def test_profile_fits_both_monotone_features_and_reports_progress(monkeypatch):
+def test_profile_fits_both_monotone_features_and_reports_progress(monkeypatch, capsys):
     constructed = []
     make_model = synthetic.SpectralNeuron
 
@@ -18,11 +17,8 @@ def test_profile_fits_both_monotone_features_and_reports_progress(monkeypatch):
         return model
 
     monkeypatch.setattr(synthetic, "SpectralNeuron", record)
-    progress = StringIO()
     profile = _tiny_profile()
-    raw = bivariate_monotone_both.run_profile(
-        profile, val_size=16, test_size=16, progress=True, progress_file=progress
-    )
+    raw = bivariate_monotone_both.run_profile(profile, val_size=16, test_size=16, progress=True)
 
     assert sorted(constructed) == sorted([(2, 0), (2, 2)] * 2)
     assert set(raw["target_kind"]) == {"monotone-both"}
@@ -30,7 +26,7 @@ def test_profile_fits_both_monotone_features_and_reports_progress(monkeypatch):
     summary = synthetic.summarize_results(raw, profile)
     assert len(summary) == 8  # Two models, noise levels, and budgets.
     assert summary["n"].eq(1).all()
-    assert "4/4" in progress.getvalue()
+    assert "4/4" in capsys.readouterr().err
 
 
 def test_parallel_cli_matches_serial_profile(tmp_path, monkeypatch):

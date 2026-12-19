@@ -4,8 +4,6 @@ Its summary should be the same in either case. Running one classifier
 should require only the encoding it uses.
 """
 
-from io import StringIO
-
 import pandas as pd
 import pytest
 import torch
@@ -91,19 +89,17 @@ def test_profile_evaluates_only_its_requested_train_sizes(tmp_path):
 # All families and agreement across execution modes
 
 
-def test_tiny_profile_runs_end_to_end(tmp_path):
+def test_tiny_profile_runs_end_to_end(tmp_path, capsys):
     raw_path = tmp_path / "train.txt"
     cache_dir = tmp_path / "cache"
     write_tiny_criteo(raw_path)
 
-    output = StringIO()
     raw = run_profile(
         _tiny_profile(),
         raw_path=raw_path,
         cache_dir=cache_dir,
         chunk_size=23,
         progress=True,
-        progress_file=output,
     )
 
     assert set(raw["model"]) == {
@@ -115,7 +111,7 @@ def test_tiny_profile_runs_end_to_end(tmp_path):
     }
     assert set(raw["phase"]) == {"tuning", "evaluation"}
     assert set(raw["train_pool_size"]) == {80}
-    printed = output.getvalue()
+    printed = capsys.readouterr().err
     assert "Encoding bucket train" in printed
     assert "Encoding bucket holdout" in printed
     assert "Encoding hybrid holdout" in printed

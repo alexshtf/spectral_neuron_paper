@@ -20,12 +20,11 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import partial
 from itertools import chain, product
-from typing import TextIO
 
 import numpy as np
 import pandas as pd
 
-from .runner import run_many
+from .runner import worker_pool
 
 CURVE_COLUMNS = ["model", "dim", "train_size"]
 
@@ -97,7 +96,6 @@ class TuningGrid:
         validation_metric: str,
         workers: int,
         progress: bool,
-        progress_file: TextIO | None = None,
     ) -> pd.DataFrame:
         """Tune each model at each size and retrain at the selected learning rates.
 
@@ -106,30 +104,22 @@ class TuningGrid:
         measurements can come from the same fit. Both phases use the
         same rule and differ only in the rates, seeds and scores requested.
         """
-
-        def run_phase(phase, rates, seeds):
-            runs = self.runs(rates, seeds)
-            histories = run_many(
-                partial(fit, phase=phase),
-                runs,
-                workers=workers,
-                desc=phase.title(),
-                unit="fit",
-                progress=progress,
-                progress_file=progress_file,
-            )
-            return pd.DataFrame.from_records(chain.from_iterable(histories)).assign(phase=phase)
-
         candidates = pd.DataFrame(
             [(*model, size, lr) for model, size, lr in product(models, self.train_sizes, self.lrs)],
             columns=[*CURVE_COLUMNS, "lr"],
         )
-        tuning = run_phase("tuning", candidates, self.tuning_seeds)
-        rates = select_learning_rates(
-            tuning, curve_columns=CURVE_COLUMNS, validation_metric=validation_metric
-        )
-        evaluation = run_phase("evaluation", rates, self.evaluation_seeds)
+        with worker_pool(workers, progress=progress) as run_many:
+            tuning = self._run_phase(run_many, fit, "tuning", candidates, self.tuning_seeds)
+            rates = select_learning_rates(
+                tuning, curve_columns=CURVE_COLUMNS, validation_metric=validation_metric
+            )
+            evaluation = self._run_phase(run_many, fit, "evaluation", rates, self.evaluation_seeds)
         return pd.concat([tuning, evaluation], ignore_index=True)
+
+    def _run_phase(self, run_many, fit, phase, rates, seeds):
+        runs = self.runs(rates, seeds)
+        histories = run_many(partial(fit, phase=phase), runs, desc=phase.title())
+        return pd.DataFrame.from_records(chain.from_iterable(histories)).assign(phase=phase)
 
     def runs(self, rates: pd.DataFrame, seeds: SeedGrid) -> list[Run]:
         """Fit each sample size independently, using all pairs of seeds at every rate."""

@@ -10,7 +10,6 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TextIO
 
 import numpy as np
 import pandas as pd
@@ -44,11 +43,10 @@ def prepare_corpus(
     *,
     chunk_size: int = 1_000_000,
     progress: bool = False,
-    progress_file: TextIO | None = None,
 ) -> CriteoCorpus:
     """Open the cached Criteo data or build it from the tab-separated source file."""
     cache_dir.mkdir(parents=True, exist_ok=True)
-    report = Progress(progress, progress_file)
+    report = Progress(progress)
     with exclusive_lock(cache_dir / ".corpus.lock"):
         if (cache_dir / METADATA_FILE).exists():
             corpus = CriteoCorpus.open(cache_dir)

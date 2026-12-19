@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from itertools import chain, product
-from typing import NamedTuple, TextIO
+from typing import NamedTuple
 
 import fitstream as fts
 import numpy as np
@@ -33,9 +33,9 @@ from paper.datasets.synthetic import (
 from paper.experiments import (
     experiment_parser,
     result_path,
-    run_many,
     select_learning_rates,
     summarize_quantiles,
+    worker_pool,
     write_results,
 )
 from paper.models import SpectralNeuron, make_seeded_model
@@ -153,7 +153,6 @@ def run_profile(
     test_size: int = 4096,
     workers: int = 1,
     progress: bool = False,
-    progress_file: TextIO | None = None,
 ) -> pd.DataFrame:
     """Run every fit in the profile and return one row per training checkpoint."""
     run = partial(
@@ -163,14 +162,8 @@ def run_profile(
         val_size=val_size,
         test_size=test_size,
     )
-    histories = run_many(
-        run,
-        profile.runs(),
-        workers=workers,
-        progress=progress,
-        unit="experiment",
-        progress_file=progress_file,
-    )
+    with worker_pool(workers, progress=progress) as run_many:
+        histories = run_many(run, profile.runs())
     return pd.DataFrame.from_records(chain.from_iterable(histories), columns=RAW_COLUMNS)
 
 

@@ -14,7 +14,6 @@ sequence of impressions.
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import TextIO
 
 import numpy as np
 import pandas as pd
@@ -67,7 +66,6 @@ def run_profile(
     workers: int = 1,
     variant: str | None = None,
     progress: bool = False,
-    progress_file: TextIO | None = None,
 ) -> pd.DataFrame:
     """Train and evaluate the requested classifiers on the same Criteo data.
 
@@ -81,7 +79,6 @@ def run_profile(
         cache_dir,
         chunk_size=chunk_size,
         progress=progress,
-        progress_file=progress_file,
     )
     sample_size = max(1, round(profile.preprocessor_fraction * corpus.train_stop))
     preprocessor_paths = fit_preprocessors(
@@ -91,7 +88,6 @@ def run_profile(
         sample_seed=profile.preprocessor_seed,
         min_count=profile.min_count,
         progress=progress,
-        progress_file=progress_file,
     )
     orders = profile.prepare_orders(corpus)
     encoded_data: dict[PreprocessingKind, EncodedData] = {
@@ -99,7 +95,6 @@ def run_profile(
             corpus,
             path,
             progress=progress,
-            progress_file=progress_file,
         )
         for kind, path in preprocessor_paths.items()
     }
@@ -111,7 +106,6 @@ def run_profile(
         train_pool_size=corpus.train_stop,
         workers=workers,
         progress=progress,
-        progress_file=progress_file,
     )
 
 

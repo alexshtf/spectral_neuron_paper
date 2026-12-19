@@ -1,8 +1,6 @@
 """Synthetic experiments must select both checkpoints and learning rates using validation error."""
 
 from dataclasses import replace
-from io import StringIO
-from typing import TextIO
 
 import fitstream as fts
 import numpy as np
@@ -159,14 +157,13 @@ def test_monotone_model_trains_with_finite_gradients_and_metrics():
 # Profiles, summaries and command-line runs
 
 
-def test_profile_reports_progress():
-    progress = StringIO()
+def test_profile_reports_progress(capsys):
 
-    _run_tiny_profile(progress=True, progress_file=progress)
+    _run_tiny_profile(progress=True)
 
-    output = progress.getvalue()
+    output = capsys.readouterr().err
     assert "3/3" in output
-    assert "experiment" in output
+    assert "fit" in output
 
 
 def test_validation_rejects_an_incomplete_profile():
@@ -225,7 +222,6 @@ def _run_tiny_profile(
     *,
     workers: int = 1,
     progress: bool = False,
-    progress_file: TextIO | None = None,
 ) -> pd.DataFrame:
     return run_univariate(
         _tiny_profile(),
@@ -233,7 +229,6 @@ def _run_tiny_profile(
         test_size=16,
         workers=workers,
         progress=progress,
-        progress_file=progress_file,
     )
 
 

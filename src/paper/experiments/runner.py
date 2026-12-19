@@ -1,10 +1,10 @@
 """Command-line options and parallel execution of independent experiment runs."""
 
 import argparse
-from collections.abc import Callable, Iterable, Sized
+from collections.abc import Callable, Sequence
 from concurrent.futures import ProcessPoolExecutor
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
-from typing import TextIO
 
 import torch
 from tqdm import tqdm
@@ -12,41 +12,45 @@ from tqdm import tqdm
 from .results import DEFAULT_RUNS_DIR
 
 
-def run_many[T, R](
-    function: Callable[[T], R],
-    items: Iterable[T],
-    *,
-    workers: int,
-    progress: bool,
-    unit: str,
-    desc: str | None = None,
-    progress_file: TextIO | None = None,
-) -> list[R]:
-    """Apply `function` to each item and return the results in input order.
+@contextmanager
+def worker_pool(workers: int, *, progress: bool):
+    """Provide an ordered map over independent fits for the duration of a study.
 
-    With `workers=1`, calls run in the current process. Otherwise each
-    worker uses a single PyTorch thread to avoid CPU oversubscription.
-    The bounded submission queue lets the caller generate large grids
-    of settings lazily.
+    With one worker the fits run in the current process. With several
+    workers we start the processes once and reuse them for evaluation
+    after tuning. Each worker uses one PyTorch thread.
     """
-    if workers < 1:
-        raise ValueError(f"workers must be positive; got {workers}")
+    executor = (
+        nullcontext()
+        if workers == 1
+        else ProcessPoolExecutor(
+            max_workers=workers, initializer=torch.set_num_threads, initargs=(1,)
+        )
+    )
+    with executor as pool:
 
-    progress_options = {
-        "desc": desc,
-        "unit": unit,
-        "total": len(items) if isinstance(items, Sized) else None,
-        "disable": not progress,
-        "file": progress_file,
-        "dynamic_ncols": True,
-    }
-    if workers == 1:
-        return [function(item) for item in tqdm(items, **progress_options)]
+        def run_many[T, R](
+            function: Callable[[T], R],
+            items: Sequence[T],
+            *,
+            desc: str | None = None,
+        ) -> list[R]:
+            results = (
+                map(function, items)
+                if pool is None
+                else pool.map(function, items, buffersize=4 * workers)
+            )
+            bar = tqdm(
+                results,
+                desc=desc,
+                unit="fit",
+                total=len(items),
+                disable=not progress,
+                dynamic_ncols=True,
+            )
+            return list(bar)
 
-    with ProcessPoolExecutor(
-        max_workers=workers, initializer=torch.set_num_threads, initargs=(1,)
-    ) as pool:
-        return list(tqdm(pool.map(function, items, buffersize=4 * workers), **progress_options))
+        yield run_many
 
 
 def experiment_parser(profiles) -> argparse.ArgumentParser:

@@ -7,7 +7,6 @@ independent of the number of events in the file.
 
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import TextIO
 
 import numpy as np
 import pandas as pd
@@ -85,7 +84,6 @@ def prepare_corpus(
     layout: HiggsLayout = OFFICIAL_LAYOUT,
     chunk_size: int = 250_000,
     progress: bool = False,
-    progress_file: TextIO | None = None,
 ) -> HiggsCorpus:
     """Open the cached HIGGS dataset or build it from `raw_path` on the first call.
 
@@ -93,7 +91,7 @@ def prepare_corpus(
     between `layout` and the cached row count or split boundaries raises
     `ValueError`.
     """
-    report = Progress(progress, progress_file)
+    report = Progress(progress)
     cache_dir.mkdir(parents=True, exist_ok=True)
     if (cache_dir / METADATA_FILE).exists():
         corpus = HiggsCorpus.open(cache_dir, layout=layout)
