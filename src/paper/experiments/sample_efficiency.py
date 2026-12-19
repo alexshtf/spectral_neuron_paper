@@ -33,7 +33,7 @@ from paper.models import (
     make_seeded_model,
     spectral_parameter_count,
 )
-from paper.training import Objective, fit_until_plateau
+from paper.training import EarlyStopping, Objective
 
 
 class Arm(StrEnum):
@@ -71,10 +71,8 @@ class Arm(StrEnum):
 class Profile(TuningGrid):
     """The settings for learning rate selection, validation frequency and early stopping."""
 
+    stopping: EarlyStopping
     batch_size: int = 512
-    min_steps_per_check: int = 128
-    patience: int = 6
-    max_checks: int = 60
 
 
 def run_grid(
@@ -128,16 +126,8 @@ def run_one(
         run.dim,
         seed=run.init_seed,
     )
-    result = fit_until_plateau(
-        model,
-        task,
-        validation.batches,
-        objective=experiment.objective,
-        lr=run.lr,
-        min_steps_per_check=profile.min_steps_per_check,
-        max_checks=profile.max_checks,
-        patience=profile.patience,
-        min_delta=experiment.min_delta,
+    result = profile.stopping.fit(
+        model, task, validation.batches, objective=experiment.objective, lr=run.lr
     )
     if test is not None:
         result.update(test.evaluate(model))
@@ -156,14 +146,12 @@ def run_one(
 class Experiment:
     """The sample size column, input dimension and scoring rules for one dataset.
 
-    The objective determines which validation score to minimize. The
-    early stopping counter resets only for improvements beyond `min_delta`.
+    The objective determines which validation score to minimize.
     """
 
     size_column: str
     num_features: int
     objective: Objective
-    min_delta: float
 
 
 def select_evaluations(
@@ -197,7 +185,7 @@ def select_evaluations(
     )
 
 
-def profiles(full_sizes: tuple[int, ...]) -> dict[str, Profile]:
+def profiles(full_sizes: tuple[int, ...], *, min_delta: float) -> dict[str, Profile]:
     """Return two short profiles and a full profile covering the sizes in `full_sizes`."""
     return {
         "sanity": Profile(
@@ -206,9 +194,9 @@ def profiles(full_sizes: tuple[int, ...]) -> dict[str, Profile]:
             lrs=(0.01,),
             tuning_seeds=SeedGrid(),
             evaluation_seeds=SeedGrid(range(1, 2), range(1, 2)),
-            min_steps_per_check=1,
-            patience=2,
-            max_checks=3,
+            stopping=EarlyStopping(
+                min_delta=min_delta, min_steps_per_check=1, patience=2, max_checks=3
+            ),
         ),
         "small": Profile(
             train_sizes=(4, 32, 256),
@@ -216,10 +204,11 @@ def profiles(full_sizes: tuple[int, ...]) -> dict[str, Profile]:
             lrs=(0.003, 0.03),
             tuning_seeds=SeedGrid(range(2), range(1)),
             evaluation_seeds=SeedGrid(range(2, 4), range(1, 3)),
-            max_checks=30,
+            stopping=EarlyStopping(min_delta=min_delta, max_checks=30),
         ),
         "full": Profile(
             train_sizes=full_sizes,
+            stopping=EarlyStopping(min_delta=min_delta),
             dims=(3, 7, 11),
             lrs=(0.003, 0.01, 0.03),
             tuning_seeds=SeedGrid(range(4), range(2)),

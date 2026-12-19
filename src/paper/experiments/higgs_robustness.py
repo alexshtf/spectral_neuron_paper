@@ -50,14 +50,13 @@ from paper.experiments.higgs_scaling import (
 from paper.experiments.scaling import (
     Profile,
     select_evaluations,
+    train_classifier,
 )
 from paper.experiments.tuning import check_grid
 from paper.models import SpectralNeuron
 from paper.training import (
-    BINARY_OBJECTIVE,
     Batch,
     evaluating,
-    train_events,
 )
 
 NOISE_LEVEL = 0.5
@@ -176,13 +175,7 @@ def run_selected(
 ) -> pd.DataFrame:
     """Retrain one spectral neuron and measure its sensitivity to each feature on the test set."""
     task, model = prepare_run(run, corpus=corpus, batch_size=batch_size)
-    (event,) = train_events(
-        task,
-        model,
-        lr=run.lr,
-        checkpoints=run.train_sizes,
-        loss=BINARY_OBJECTIVE.loss,
-    )
+    (event,) = train_classifier(run, task, model)
     return deviation_histograms(
         cast(SpectralNeuron, event["model"]),
         task.test_batches(),

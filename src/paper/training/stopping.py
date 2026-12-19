@@ -14,6 +14,7 @@ It saves the model on every strict improvement, including one at the
 final validation check.
 """
 
+from dataclasses import dataclass
 from itertools import islice
 from math import ceil, isfinite
 
@@ -22,101 +23,73 @@ import torch
 from torch import nn
 
 from .batches import BatchFactory, ResampledTask, TensorTask
-from .events import evaluate_on, train_events
-from .metrics import Objective
+from .events import evaluate_on, train_blocks
+from .metrics import Loss, Objective
 
 
-def fit_until_plateau(
-    model: nn.Module,
-    task: TensorTask | ResampledTask,
-    validation: BatchFactory,
-    *,
-    objective: Objective,
-    lr: float,
-    min_steps_per_check: int,
-    max_checks: int,
-    patience: int,
-    min_delta: float,
-) -> dict:
-    """Train with early stopping and restore the best model in place.
+@dataclass(frozen=True, kw_only=True)
+class EarlyStopping:
+    """Validation schedule and stopping rule for a fixed training sample.
 
-    Between validation checks we train for the fewest whole epochs that
-    give at least `min_steps_per_check` updates. Training ends after
-    `patience` consecutive checks without sufficient improvement or
-    `max_checks` checks in total, whichever comes first.
-
-    The result reports the lowest finite score and the first epoch at
-    which we observed it (`best_epoch`). The totals `epochs_trained` and
-    `steps_trained` include any subsequent training. The flag `reached_cap`
-    indicates whether we used all `max_checks` checks. If no score is
-    finite, the function raises `ValueError`.
+    Between checks we train for the fewest whole epochs that give at
+    least `min_steps_per_check` updates. We stop after `patience` checks
+    without an improvement exceeding `min_delta`, or after `max_checks`
+    checks in total. The best model can precede the stopping epoch.
     """
-    metric = objective.validation_metric
-    steps_per_epoch = ceil(len(task.features) / task.batch_size)
-    epochs_per_check = ceil(min_steps_per_check / steps_per_epoch)
 
-    events = fts.pipe(
-        epoch_checkpoints(
-            task,
-            model,
-            lr=lr,
-            objective=objective,
-            epochs_per_check=epochs_per_check,
-            max_checks=max_checks,
-        ),
-        fts.augment(evaluate_on("val", validation, objective.validation)),
-        fts.early_stop(metric, patience=patience, min_delta=min_delta),
-        fts.augment(_finite_snapshots(metric)),
-    )
-    best_score, best_check, checks = _restore_best(model, events, metric)
-    epochs = checks * epochs_per_check
-    return {
-        metric: best_score,
-        "best_epoch": best_check * epochs_per_check,
-        "epochs_trained": epochs,
-        "steps_trained": epochs * steps_per_epoch,
-        "reached_cap": checks == max_checks,
-    }
+    min_delta: float
+    min_steps_per_check: int = 128
+    patience: int = 6
+    max_checks: int = 60
+
+    def fit(
+        self,
+        model: nn.Module,
+        task: TensorTask | ResampledTask,
+        validation: BatchFactory,
+        *,
+        objective: Objective,
+        lr: float,
+    ) -> dict:
+        """Train `model` and restore the earliest checkpoint with the lowest finite score.
+
+        The result includes the score and its epoch, the total numbers
+        of epochs and updates, and whether training reached the limit
+        of `max_checks`. If no score is finite, we raise `ValueError`.
+        """
+        metric = objective.validation_metric
+        steps_per_epoch = ceil(len(task.features) / task.batch_size)
+        interval = ceil(self.min_steps_per_check / steps_per_epoch)
+        epochs = _train_epochs(task, model, lr=lr, loss=objective.loss)
+        checks = fts.pipe(
+            islice(epochs, interval - 1, None, interval),
+            fts.take(self.max_checks),
+            fts.augment(evaluate_on("val", validation, objective.validation)),
+            fts.early_stop(metric, patience=self.patience, min_delta=self.min_delta),
+            fts.augment(_finite_snapshots(metric)),
+        )
+        score, best_epoch, last_epoch = _restore_best(model, checks, metric)
+        return {
+            metric: score,
+            "best_epoch": best_epoch,
+            "epochs_trained": last_epoch,
+            "steps_trained": last_epoch * steps_per_epoch,
+            "reached_cap": last_epoch == self.max_checks * interval,
+        }
 
 
-def epoch_checkpoints(
-    task: TensorTask | ResampledTask,
-    model: nn.Module,
-    *,
-    lr: float,
-    objective: Objective,
-    epochs_per_check: int,
-    max_checks: int,
-):
-    """Return one event per block of `epochs_per_check` complete epochs.
-
-    For fixed tensors we take the final `fts.epoch_stream` event in each
-    block. The rainfall task draws new thresholds on each pass, so we
-    use `train_events` with the equivalent cumulative example counts.
-    Both methods include the last batch of each epoch even when it is
-    shorter than the others.
-    """
+def _train_epochs(task: TensorTask | ResampledTask, model: nn.Module, *, lr: float, loss: Loss):
+    """Shuffle fixed observations with FitStream or take each new sample in draw order."""
     if isinstance(task, TensorTask):
-        epochs = fts.epoch_stream(
+        return fts.epoch_stream(
             (task.features, task.targets),
             model,
             torch.optim.Adam(model.parameters(), lr=lr),
-            objective.loss,
+            loss,
             batch_size=task.batch_size,
             generator=torch.Generator().manual_seed(task.seed),
         )
-        checks = islice(epochs, epochs_per_check - 1, None, epochs_per_check)
-        return fts.take(max_checks)(checks)
-
-    # Resampled tasks construct new examples inside each minibatch.
-    interval = len(task.features) * epochs_per_check
-    return train_events(
-        task,
-        model,
-        lr=lr,
-        loss=objective.loss,
-        checkpoints=range(interval, interval * (max_checks + 1), interval),
-    )
+    return train_blocks(task.epochs(), model, lr=lr, batch_size=task.batch_size, loss=loss)
 
 
 def _finite_snapshots(metric: str):
@@ -137,19 +110,19 @@ def _finite_snapshots(metric: str):
 def _restore_best(model: nn.Module, events, metric: str) -> tuple[float, int, int]:
     """Restore the earliest model with the lowest finite validation score.
 
-    Return that score, its one-based check number and the total number
-    of checks. We retain the score history and only one model state.
+    The return values are the minimum score, its epoch and the final
+    training epoch. We keep the score history and only one model state.
     """
-    history, best = fts.collect(events, include=[metric], reducers={"best_state": _last_valid})
+    history, best = fts.collect(
+        events, include=["step", metric], reducers={"best_state": _last_valid}
+    )
     if best["best_state"] is None:
         raise ValueError("No finite validation score during training")
     model.load_state_dict(best["best_state"])
 
     # Ties go to the earliest check, matching best_model's strict improvement rule.
-    score, check = min(
-        (row[metric], index) for index, row in enumerate(history, 1) if isfinite(row[metric])
-    )
-    return score, check, len(history)
+    score, epoch = min((row[metric], row["step"]) for row in history if isfinite(row[metric]))
+    return score, epoch, history[-1]["step"]
 
 
 def _last_valid(previous, current):

@@ -13,9 +13,8 @@ from torch import nn
 from paper.training import (
     BINARY_OBJECTIVE,
     REGRESSION_OBJECTIVE,
+    EarlyStopping,
     TensorTask,
-    epoch_checkpoints,
-    fit_until_plateau,
 )
 
 
@@ -32,16 +31,14 @@ def _train_epochs(data):
     seen = []
     model = torch.nn.Sequential(torch.nn.Linear(4, 1), torch.nn.Flatten(start_dim=0))
     model.register_forward_pre_hook(lambda _, args: seen.append(args[0]))
-    checks = epoch_checkpoints(
-        data,
-        model,
-        lr=0.01,
-        objective=REGRESSION_OBJECTIVE,
-        epochs_per_check=2,
-        max_checks=2,
-    )
-    assert not seen
-    assert [event["step"] for event in checks] == [2, 4]
+    # Three steps per epoch, so four requested steps require two complete epochs.
+    rule = EarlyStopping(min_delta=0, min_steps_per_check=4, max_checks=2)
+    objective = replace(REGRESSION_OBJECTIVE, validation=lambda *_: {"rmse": 0.5})
+    result = rule.fit(model, data, validation=lambda: (), lr=0.01, objective=objective)
+    assert result["best_epoch"] == 2
+    assert result["epochs_trained"] == 4
+    assert result["steps_trained"] == 12
+    assert result["reached_cap"]
     return torch.cat(seen).reshape(4, len(data.features), 4)
 
 
@@ -64,16 +61,13 @@ def test_stopping_restores_validation_minimum(scores, best_epoch):
         checkpoints.append(model.weight.detach().clone())
         return {"logloss": scores[len(checkpoints) - 1]}
 
-    result = fit_until_plateau(
+    rule = EarlyStopping(min_steps_per_check=1, max_checks=6, patience=2, min_delta=1e-4)
+    result = rule.fit(
         model,
         task,
         validation=lambda: (),
         objective=replace(BINARY_OBJECTIVE, validation=validate),
         lr=0.01,
-        min_steps_per_check=1,
-        max_checks=6,
-        patience=2,
-        min_delta=1e-4,
     )
     assert result["steps_trained"] == 4
     assert result["best_epoch"] == best_epoch

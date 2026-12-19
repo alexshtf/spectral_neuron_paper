@@ -25,8 +25,8 @@ from paper.experiments.sample_efficiency import (
 from paper.training import BINARY_OBJECTIVE
 
 SPLIT_SEED = 2026
-EXPERIMENT = Experiment("train_stations", NUM_FEATURES, BINARY_OBJECTIVE, 1e-4)
-PROFILES = profiles((4, 8, 16, 32, 64, 128, 256, 512))
+EXPERIMENT = Experiment("train_stations", NUM_FEATURES, BINARY_OBJECTIVE)
+PROFILES = profiles((4, 8, 16, 32, 64, 128, 256, 512), min_delta=1e-4)
 
 
 def main(argv: list[str] | None = None) -> None:

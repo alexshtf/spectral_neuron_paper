@@ -18,7 +18,7 @@ figure = plot_monotone_scaling(summary)
 To trace a single fit, start at [`run_one`](src/paper/experiments/synthetic.py).
 It builds a [task](src/paper/datasets/synthetic/task.py) and a
 [model](src/paper/models/dense.py). Follow `fit` into
-[`train_events`](src/paper/training/events.py), then return to
+[`train_blocks`](src/paper/training/events.py), then return to
 `summarize_results` to see how the notebook gets its curves.
 
 ## Find a study

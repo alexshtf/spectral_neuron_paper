@@ -1,4 +1,4 @@
-"""FitStream events at specified numbers of training examples.
+"""FitStream events for successive in-memory samples and streamed minibatches.
 
 With `checkpoints=(100, 300)`, `train_events` pauses after 100 examples,
 then processes another 200 with the same model and optimizer state.
@@ -9,7 +9,7 @@ We use `fts.augment` to score each model before training resumes and
 `fts.best_model` when we need to retain the best state for later use.
 """
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from itertools import pairwise
 from time import perf_counter
 
@@ -17,12 +17,36 @@ import fitstream as fts
 import torch
 from torch import nn
 
-from .batches import BatchFactory, TrainingTask, predict_batch
+from .batches import Batch, BatchFactory, predict_batch
 from .metrics import Evaluator, Loss
 
 
+def train_blocks(
+    blocks: Iterable[Batch], model: nn.Module, *, lr: float, batch_size: int, loss: Loss
+) -> Iterator[fts.Event]:
+    """Train for one pass over each successive set of tensors.
+
+    FitStream normally revisits the same tensors every epoch. Here the
+    data change between passes, as when we draw new rainfall thresholds.
+    We take one epoch from each set, keeping the optimizer state across
+    passes. The caller determines the order of observations.
+    """
+    optimizer = torch.optim.Adam(model.parameters(), lr=lr)
+    for offset, tensors in enumerate(blocks):
+        epoch = fts.epoch_stream(
+            tensors,
+            model,
+            optimizer,
+            loss,
+            batch_size=batch_size,
+            shuffle=False,
+            step_offset=offset,
+        )
+        yield next(epoch)
+
+
 def train_events(
-    task: TrainingTask,
+    batches: Iterable[Batch],
     model: nn.Module,
     *,
     lr: float,
@@ -31,14 +55,15 @@ def train_events(
 ) -> Iterator[fts.Event]:
     """Train `model` and yield a FitStream event at each cumulative example count.
 
-    Checkpoints must fall on minibatch boundaries, allowing a short final
-    batch. Each event includes the model, the number of optimizer updates
-    (`step`), examples processed (`train_size`) and cumulative training time
-    (`train_seconds`). The timer excludes evaluation while the iterator is
-    suspended.
+    The batches must contain exactly `checkpoints[-1]` examples in total.
+    Each checkpoint must coincide with the end of a batch. The event
+    includes the model, the number of optimizer updates (`step`), the
+    number of examples processed (`train_size`) and cumulative training
+    time (`train_seconds`). The timer excludes evaluation while the
+    iterator is suspended.
     """
     optimizers = tuple(_adam_optimizers(model, lr=lr))
-    batches = task.train_batches(checkpoints[-1])
+    batches = iter(batches)
     step = seen = 0
     elapsed = 0.0
     for checkpoint in checkpoints:

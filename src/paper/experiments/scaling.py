@@ -139,10 +139,21 @@ def run_one(run: Run, *, prepare_run: Callable[[Run], tuple[CorpusTask, nn.Modul
     else:
         metrics = evaluate_on("test", task.test_batches, objective.test)
     events = fts.pipe(
-        train_events(task, model, lr=run.lr, checkpoints=run.train_sizes, loss=objective.loss),
+        train_classifier(run, task, model),
         fts.augment(metrics),
     )
     return [run.record(**row) for row in fts.collect(events)]
+
+
+def train_classifier(run: Run, task: CorpusTask, model: nn.Module):
+    """Yield the same sequence of classifier updates for scaling and sensitivity measurements."""
+    return train_events(
+        task.train_batches(run.train_sizes[-1]),
+        model,
+        lr=run.lr,
+        checkpoints=run.train_sizes,
+        loss=BINARY_OBJECTIVE.loss,
+    )
 
 
 def _report_timings(results: pd.DataFrame) -> None:

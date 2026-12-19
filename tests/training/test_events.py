@@ -10,11 +10,12 @@ import pytest
 import torch
 from torch import nn
 
-from paper.models import SparseLinear
+from paper.models import SparseLinear, make_seeded_model
 from paper.training import (
     BINARY_OBJECTIVE,
     evaluate_on,
     evaluate_regression,
+    train_blocks,
     train_events,
     validate_checkpoints,
 )
@@ -56,7 +57,7 @@ def test_trainer_asserts_actual_example_count(batch_sizes, message):
     with pytest.raises(AssertionError, match=message):
         list(
             train_events(
-                _FixedBatches(batches),
+                batches,
                 nn.Linear(1, 1),
                 lr=0.1,
                 checkpoints=(3,),
@@ -65,36 +66,19 @@ def test_trainer_asserts_actual_example_count(batch_sizes, message):
         )
 
 
-def test_training_consumes_each_nested_prefix_once():
-    seen: list[int] = []
-    calls: list[int] = []
-
-    class RecordingTask:
-        @staticmethod
-        def train_batches(max_examples: int):
-            calls.append(max_examples)
-            for batch_start in range(0, max_examples, 2):
-                rows = list(range(batch_start, min(batch_start + 2, max_examples)))
-                seen.extend(rows)
-                yield (
-                    torch.zeros(len(rows), 1, dtype=torch.long),
-                    torch.ones(len(rows), 1),
-                    torch.zeros(len(rows)),
-                )
-
+def test_checkpoint_counts_include_the_last_short_batch():
+    batches = fts.iter_batches(
+        torch.zeros(7, 1, dtype=torch.long),
+        torch.ones(7, 1),
+        torch.zeros(7),
+        batch_size=2,
+        shuffle=False,
+    )
     model = SparseLinear(num_features=1, num_fields=1)
     events = list(
-        train_events(
-            RecordingTask(),
-            model,
-            lr=0.1,
-            checkpoints=(4, 7),
-            loss=BINARY_OBJECTIVE.loss,
-        )
+        train_events(batches, model, lr=0.1, checkpoints=(4, 7), loss=BINARY_OBJECTIVE.loss)
     )
 
-    assert calls == [7]
-    assert seen == list(range(7))
     assert [(event["step"], event["train_size"]) for event in events] == [
         (2, 4),
         (4, 7),
@@ -110,12 +94,12 @@ def test_checkpoint_metrics_describe_post_update_model():
     x = torch.ones(1, 1)
     y = torch.ones(1, 1)
 
-    task = _FixedBatches([(x, y)] * 2)
+    batches = [(x, y)] * 2
     model = nn.Linear(1, 1, bias=False)
     nn.init.zeros_(model.weight)
 
     events = fts.pipe(
-        train_events(task, model, lr=0.1, checkpoints=(1, 2), loss=nn.functional.mse_loss),
+        train_events(batches, model, lr=0.1, checkpoints=(1, 2), loss=nn.functional.mse_loss),
         fts.augment(evaluate_on("val", lambda: [(x, y)], evaluate_regression)),
     )
     result = fts.collect_pd(events)
@@ -126,35 +110,23 @@ def test_checkpoint_metrics_describe_post_update_model():
     assert result["val_rmse"].iloc[-1] == pytest.approx(expected_rmse)
 
 
-def test_checkpoint_on_minibatch_boundary_does_not_change_later_training():
-    without_intermediate = _trained_parameters((16,))
-    with_intermediate = _trained_parameters((8, 16))
-
-    for expected, actual in zip(without_intermediate, with_intermediate, strict=True):
-        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
-
-
-def _trained_parameters(checkpoints):
+def test_checkpoints_preserve_adam_state_across_blocks_and_streamed_batches():
     rows = torch.arange(16, dtype=torch.float32)
-    features = torch.stack((rows, rows.remainder(3)), dim=-1)
-    labels = (torch.arange(16) % 2).float()
-    batches = fts.iter_batches(features, labels, batch_size=4, shuffle=False)
-    with torch.random.fork_rng():
-        torch.manual_seed(11)
-        model = nn.Sequential(
-            nn.Linear(2, 1),
-            nn.Flatten(start_dim=-2, end_dim=-1),
-        )
-    list(
-        train_events(
-            _FixedBatches(batches),
-            model,
-            lr=1e-2,
-            checkpoints=checkpoints,
-            loss=BINARY_OBJECTIVE.loss,
-        )
-    )
-    return tuple(parameter.detach().clone() for parameter in model.parameters())
+    x = torch.stack((rows, rows.remainder(3)), dim=-1)
+    y = rows.remainder(2)[:, None]
+    loss = BINARY_OBJECTIVE.loss
+    reference, streamed, blocked = [make_seeded_model(nn.Linear, 2, 1, seed=11) for _ in range(3)]
+
+    # Compare both checkpoint sources with one uninterrupted FitStream epoch.
+    optimizer = torch.optim.Adam(reference.parameters(), lr=0.01)
+    next(fts.epoch_stream((x, y), reference, optimizer, loss, batch_size=4, shuffle=False))
+    batches = fts.iter_batches(x, y, batch_size=4, shuffle=False)
+    fts.collect(train_events(batches, streamed, lr=0.01, checkpoints=(8, 16), loss=loss))
+    blocks = [(x[:8], y[:8]), (x[8:], y[8:])]
+    fts.collect(train_blocks(blocks, blocked, lr=0.01, batch_size=4, loss=loss))
+
+    for model in (streamed, blocked):
+        torch.testing.assert_close(model.state_dict(), reference.state_dict(), rtol=0, atol=0)
 
 
 # Cumulative time on each side of a yielded event
@@ -179,7 +151,7 @@ def test_training_time_is_cumulative_but_excludes_suspension(monkeypatch):
     batch = (torch.zeros(1, 1, dtype=torch.long), torch.zeros(1))
     events = list(
         train_events(
-            _FixedBatches([batch, batch]),
+            [batch, batch],
             SparseLinear(num_features=1, num_fields=1),
             lr=0.1,
             checkpoints=(1, 2),
@@ -188,13 +160,3 @@ def test_training_time_is_cumulative_but_excludes_suspension(monkeypatch):
     )
 
     assert [event["train_seconds"] for event in events] == [2.0, 5.0]
-
-
-class _FixedBatches:
-    """A task whose fixed batches can deliberately exceed or fall short of the requested count."""
-
-    def __init__(self, batches):
-        self.batches = batches
-
-    def train_batches(self, max_examples):
-        return iter(self.batches)

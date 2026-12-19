@@ -5,6 +5,7 @@ durations only within a single year at one station.
 """
 
 from io import BytesIO
+from itertools import islice
 from zipfile import ZipFile
 
 import numpy as np
@@ -65,10 +66,11 @@ def test_station_subsets_queries_and_training_only_scaling(rainfall_data):
     assert val.labels[1, 10] == 1  # A 32 mm observation meets the 32 mm threshold.
     assert val.same_station_year.tolist() == [True, False, False, True, False]
 
-    batches = list(task.train_batches(24))
-    torch.testing.assert_close(batches, list(other.train_batches(24)))
-    x = torch.cat([inputs for inputs, _ in batches])
-    assert not torch.equal(x[:12, -1].sort().values, x[12:, -1].sort().values)
+    epochs = list(islice(task.epochs(), 2))
+    torch.testing.assert_close(epochs, list(islice(other.epochs(), 2)))
+    (first, _), (second, _) = epochs
+    torch.testing.assert_close(first[:, :-1].sort(dim=0).values, second[:, :-1].sort(dim=0).values)
+    assert not torch.equal(first[:, -1].sort().values, second[:, -1].sort().values)
 
 
 def test_prepare_rainfall(tmp_path):

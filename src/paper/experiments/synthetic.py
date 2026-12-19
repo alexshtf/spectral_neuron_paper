@@ -16,6 +16,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from itertools import chain, product
+from math import ceil
 from typing import NamedTuple
 
 import fitstream as fts
@@ -39,7 +40,7 @@ from paper.experiments import (
     write_results,
 )
 from paper.models import SpectralNeuron, make_seeded_model
-from paper.training import REGRESSION_OBJECTIVE, rmse, train_events, validate_checkpoints
+from paper.training import REGRESSION_OBJECTIVE, rmse, train_blocks, validate_checkpoints
 
 
 class Run(NamedTuple):
@@ -199,15 +200,33 @@ def run_one(
     )
     events = fit(task, model, lr=run.lr, checkpoints=checkpoints)
     metadata = run._asdict()
-    return [metadata | row for row in fts.collect(events, exclude=["train_seconds"])]
+    scores = fts.collect(events, include=["step", "train_size", *METRIC_COLUMNS])
+    return [metadata | row for row in scores]
 
 
 def fit(
     task: SyntheticTask, model: nn.Module, *, lr: float, checkpoints: Sequence[int]
 ) -> Iterable[dict]:
-    """Yield the validation and test RMSE of the model at each checkpoint."""
+    """Measure validation and test RMSE after each prescribed number of examples.
+
+    FitStream counts passes over the successive blocks of observations.
+    For the learning curves we report the cumulative number of examples
+    and the number of optimizer updates instead.
+    """
+
+    def checkpoint(event):
+        size = checkpoints[event["step"] - 1]
+        return {"train_size": size, "step": ceil(size / task.batch_size)}
+
     return fts.pipe(
-        train_events(task, model, lr=lr, checkpoints=checkpoints, loss=REGRESSION_OBJECTIVE.loss),
+        train_blocks(
+            task.training_blocks(checkpoints),
+            model,
+            lr=lr,
+            batch_size=task.batch_size,
+            loss=REGRESSION_OBJECTIVE.loss,
+        ),
+        fts.augment(checkpoint),
         fts.augment(fts.evaluate((task.x_val, task.y_val), metrics={"val_rmse": rmse})),
         fts.augment(fts.evaluate((task.x_test, task.y_test), metrics={"test_rmse": rmse})),
     )

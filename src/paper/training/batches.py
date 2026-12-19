@@ -20,26 +20,13 @@ type Batch = tuple[torch.Tensor, ...]
 type BatchFactory = Callable[[], Iterable[Batch]]
 
 
-class TrainingTask(Protocol):
-    """A source of minibatches for a single training run.
-
-    `train_batches(max_examples)` must yield exactly `max_examples`
-    observations in total, allowing a shorter final batch.
-    """
-
-    def train_batches(self, max_examples: int) -> Iterator[Batch]: ...
-
-
-class ResampledTask(TrainingTask, Protocol):
-    """A task that can generate a new training example on each visit to a row.
-
-    For example, the rainfall task pairs the same observed depth with a
-    new threshold on each pass. An epoch still consists of one visit to
-    each row of `features`.
-    """
+class ResampledTask(Protocol):
+    """An in-memory task with a fresh set of inputs and labels at each epoch."""
 
     features: torch.Tensor
     batch_size: int
+
+    def epochs(self) -> Iterator[Batch]: ...
 
 
 @dataclass(frozen=True)

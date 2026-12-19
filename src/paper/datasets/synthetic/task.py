@@ -11,12 +11,12 @@ complete minibatch in the shorter run. We sample the noise even at zero
 variance so that changing the noise level also leaves the inputs unchanged.
 """
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from functools import partial
+from itertools import pairwise
 from math import isqrt
 
-import fitstream as fts
 import numpy as np
 import torch
 
@@ -100,14 +100,16 @@ class SyntheticTask:
     y_test: torch.Tensor
     noise_std: float = 0.0
 
-    def train_batches(self, max_examples: int) -> Iterator[Batch]:
-        """Yield `max_examples` observations in batches of at most `batch_size`.
+    def training_blocks(self, checkpoints: Sequence[int]) -> Iterator[Batch]:
+        """Yield the new observations between successive checkpoints.
 
-        Each call restarts the random sequence at `train_seed`. To continue
-        training on new observations, keep consuming the same iterator.
+        With checkpoints at 32 and 128 examples the first block contains
+        32 rows and the second contains the remaining 96. Each block is a
+        view of the same training sample.
         """
-        x, y = self._sample_training_data(max_examples)
-        return fts.iter_batches(x, y, batch_size=self.batch_size, shuffle=False)
+        x, y = self._sample_training_data(checkpoints[-1])
+        for start, stop in pairwise((0, *checkpoints)):
+            yield x[start:stop], y[start:stop]
 
     def _sample_training_data(self, max_examples: int) -> tuple[torch.Tensor, torch.Tensor]:
         """Generate the input and response tensors for one training run.

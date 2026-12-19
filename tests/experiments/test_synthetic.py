@@ -144,7 +144,8 @@ def test_monotone_model_trains_with_finite_gradients_and_metrics():
 
     metrics = fts.collect_pd(events)
     assert metrics["train_size"].tolist() == [8, 16, 32]
-    assert np.isfinite(metrics[["val_rmse", "test_rmse", "train_seconds"]]).all().all()
+    assert metrics["step"].tolist() == [1, 2, 4]
+    assert np.isfinite(metrics[["val_rmse", "test_rmse", "train_time_sec"]]).all().all()
     off_diagonal = ~model.embedding.diagonal
     assert initial[-1, off_diagonal].count_nonzero() == 0
     assert torch.all(model.feature_tril[-1, off_diagonal] != 0)

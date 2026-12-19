@@ -129,27 +129,22 @@ class RainfallTask:
     seed: int
     batch_size: int
 
-    def train_batches(self, max_examples: int) -> Iterator[Batch]:
-        """Yield shuffled observations with a freshly sampled threshold for each one.
+    def epochs(self) -> Iterator[Batch]:
+        """Yield the inputs and binary labels for one complete epoch at a time.
 
-        We compare the depth and threshold in millimeters to form the label
-        `depth >= threshold`. Only the model input uses the standardized
-        negative log threshold.
+        Each epoch starts with a new permutation of the observations.
+        We draw one threshold per row in that order, so changing the
+        minibatch size leaves the examples unchanged. The comparison
+        `depth >= threshold` uses millimeters. Only the model input uses
+        the standardized negative log threshold.
         """
         rng = torch.Generator().manual_seed(self.seed)
-        remaining = max_examples
-        while remaining:
-            for x, depth in fts.iter_batches(
-                self.features, self.depth, batch_size=self.batch_size, generator=rng
-            ):
-                size = min(len(x), remaining)
-                log_mm = torch.empty(size).uniform_(LOG_MIN, LOG_MAX, generator=rng)
-                threshold = threshold_feature(log_mm)
-                inputs = torch.cat((x[:size], threshold[:, None]), dim=1)
-                yield inputs, (depth[:size] >= log_mm.exp()).float()
-                remaining -= size
-                if not remaining:
-                    return
+        n = len(self.features)
+        while True:
+            order = torch.randperm(n, generator=rng)
+            log_mm = torch.empty(n).uniform_(LOG_MIN, LOG_MAX, generator=rng)
+            inputs = torch.cat((self.features[order], threshold_feature(log_mm)[:, None]), dim=1)
+            yield inputs, (self.depth[order] >= log_mm.exp()).float()
 
 
 @dataclass

@@ -54,13 +54,9 @@ def test_bivariate_task_uses_a_square_tensor_product_test_grid():
 
 
 def test_training_inputs_match_across_noise_levels():
-    noiseless = _identity_task(0.0).train_batches(12)
-    noisy = _identity_task(0.1).train_batches(12)
-
-    for _ in range(3):
-        x_noiseless, _ = next(noiseless)
-        x_noisy, _ = next(noisy)
-        torch.testing.assert_close(x_noiseless, x_noisy)
+    ((noiseless, _),) = _identity_task(0.0).training_blocks([12])
+    ((noisy, _),) = _identity_task(0.1).training_blocks([12])
+    torch.testing.assert_close(noiseless, noisy)
 
 
 def _identity_task(noise_std):
@@ -104,7 +100,7 @@ def test_prepared_training_data_matches_seeded_minibatch_stream(
         noise_std=noise_std,
     )
     # A partial final batch exercises the same RNG sequence and output slices.
-    batches = list(task.train_batches(11))
+    batches = list(task.training_blocks([4, 8, 11]))
     rng = np.random.default_rng(3)
     assert [len(y) for _, y in batches] == [4, 4, 3]
     for x, y in batches:

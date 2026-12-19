@@ -24,8 +24,8 @@ from paper.experiments.sample_efficiency import (
 )
 from paper.training import REGRESSION_OBJECTIVE
 
-EXPERIMENT = Experiment("train_days", len(FEATURES), REGRESSION_OBJECTIVE, 1e-5)
-PROFILES = profiles((4, 8, 16, 32, 64, 128, 256, 512, 1024))
+EXPERIMENT = Experiment("train_days", len(FEATURES), REGRESSION_OBJECTIVE)
+PROFILES = profiles((4, 8, 16, 32, 64, 128, 256, 512, 1024), min_delta=1e-5)
 
 
 def main(argv: list[str] | None = None) -> None:
