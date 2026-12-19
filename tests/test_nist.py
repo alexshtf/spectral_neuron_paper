@@ -105,9 +105,11 @@ def test_nist_tuning_and_paired_evaluation(power_data):
     assert np.isfinite(fits.test_rmse).all()
     assert (fits.best_epoch <= fits.epochs_trained).all()
     pairs = fits.groupby(["train_days", "data_seed", "init_seed"])
-    assert pairs.n_monotone.nunique().tolist() == [2, 2]
+    assert pairs.model.nunique().tolist() == [3, 3]
+    assert set(fits.model) == {"symmetric", "triangular-gram", "smm"}
     assert pairs.train_rows.nunique().eq(1).all()
-    assert pairs.num_parameters.nunique().eq(1).all()
+    counts = fits.groupby("model").num_parameters.first()
+    assert counts["symmetric"] == counts["triangular-gram"] == counts["smm"] - 1
     assert fits.loc[fits.train_days == 8, "train_rows"].eq(15).all()
 
     with pytest.raises(ValueError, match="evaluation fits"):

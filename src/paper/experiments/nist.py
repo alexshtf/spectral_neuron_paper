@@ -6,11 +6,12 @@ from tempfile import TemporaryDirectory
 
 import pandas as pd
 
+from paper.experiments.results import write_csv
 from paper.experiments.sample_efficiency import (
     Experiment,
     Profile,
+    cli_parser,
     profiles,
-    run_cli,
     run_grid,
 )
 from paper.nist_data import FEATURES, prepare_split, prepare_task
@@ -50,4 +51,11 @@ def run_profile(
 
 
 if __name__ == "__main__":
-    run_cli("nist_days", PROFILES, DEFAULT_DATA, run_profile)
+    args = cli_parser(PROFILES, DEFAULT_DATA).parse_args()
+    results = run_profile(
+        PROFILES[args.profile],
+        data=args.data.expanduser(),
+        workers=args.workers,
+        progress=not args.quiet,
+    )
+    write_csv(results, args.out_dir / f"nist_days_{args.profile}.csv.zst")

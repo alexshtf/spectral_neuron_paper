@@ -3,6 +3,7 @@ import torch
 
 from paper.models import (
     FactorizationMachine,
+    SmoothMinMax,
     SparseKthEigval,
     SparseLinear,
     TrilEmbed,
@@ -23,6 +24,33 @@ def test_make_seeded_model_is_reproducible_without_changing_the_ambient_rng():
         first.parameters(), second.parameters(), strict=True
     ):
         torch.testing.assert_close(first_parameter, second_parameter)
+
+
+def test_smm_smooth_minimum_of_group_maxima_and_partial_monotonicity():
+    model = make_seeded_model(
+        lambda: SmoothMinMax(3, groups=3, width=2, n_monotone=2), seed=7
+    ).double()
+    with torch.no_grad():
+        model.raw_weight[:, 0].fill_(-0.5)
+        model.log_beta.fill_(0.4)
+    x = torch.linspace(-0.5, 0.5, 12, dtype=torch.float64).view(2, 2, 3)
+    x.requires_grad_()
+    # Direct evaluation on small inputs, independently of the log-sum-exp code.
+    beta = model.log_beta.exp()
+    weight = model.raw_weight.detach().clone()
+    weight[:, 1:] = weight[:, 1:].exp()
+    planes = (x @ weight.T + model.bias).reshape(2, 2, 3, 2)
+    maxima = (beta * planes).exp().sum(-1).log() / beta
+    expected = -(-beta * maxima).exp().sum(-1).log() / beta
+    scores = model(x)
+    torch.testing.assert_close(scores, expected)
+    torch.testing.assert_close(model(x[0, 0]), expected[0, 0])
+    scores.sum().backward()
+    assert (x.grad[..., 0] < 0).all()
+    assert (x.grad[..., 1:] > 0).all()
+    assert all(torch.isfinite(p.grad).all() for p in model.parameters())
+    assert model.log_beta.grad.abs() > 0
+    assert torch.isfinite(model(1e4 * x)).all()
 
 
 def test_tril_embed_is_isometric():

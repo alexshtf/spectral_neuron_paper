@@ -7,6 +7,7 @@ import torch
 from torch import nn
 
 from paper.experiments import rainfall, sample_efficiency
+from paper.experiments.sample_efficiency import Arm
 from paper.rainfall_data import (
     GRID_MM,
     NUM_FEATURES,
@@ -121,20 +122,61 @@ def test_rainfall_tuning_and_paired_evaluation(measurements):
     tuning = raw[raw.phase == "tuning"]
     evaluation = sample_efficiency.select_evaluations(raw, rainfall.EXPERIMENT, profile)
     assert tuning.test_logloss.isna().all()
-    assert len(evaluation) == 4
+    assert len(evaluation) == 6
     assert np.isfinite(evaluation[["test_logloss", "test_brier"]]).all().all()
     for row in evaluation.itertuples():
         candidates = tuning[
             (tuning.train_stations == row.train_stations)
-            & (tuning.n_monotone == row.n_monotone)
+            & (tuning.model == row.model)
         ]
         assert row.lr == candidates.loc[candidates.val_logloss.idxmin(), "lr"]
     pairs = evaluation.groupby(["train_stations", "data_seed", "init_seed"])
-    assert pairs.n_monotone.nunique().tolist() == [2, 2]
+    assert pairs.model.nunique().tolist() == [3, 3]
+    assert pairs.train_rows.nunique().eq(1).all()
     monotone = evaluation[evaluation.n_monotone == 2]
+    assert set(monotone.model) == {"triangular-gram", "smm"}
     rates = monotone[["duration_violation_rate", "threshold_violation_rate"]]
     assert (rates == 0).all().all()
 
     raw.loc[raw.phase == "evaluation", "lr"] = 0.5
     with pytest.raises(ValueError, match="learning rates"):
         sample_efficiency.select_evaluations(raw, rainfall.EXPERIMENT, profile)
+
+
+@pytest.mark.parametrize("dim", [3, 7, 11])
+@pytest.mark.parametrize("features", [4, 7])
+def test_smm_matches_spectral_capacity_except_temperature(dim, features):
+    smm = Arm.SMM.make_model(features, dim)
+    assert (smm.groups, smm.width) == (dim, (dim + 1) // 2)
+    count = sum(p.numel() for p in smm.parameters())
+    for arm in (Arm.SYMMETRIC, Arm.GRAM):
+        model = arm.make_model(features, dim)
+        assert count == sum(p.numel() for p in model.parameters()) + 1
+
+
+def test_rainfall_reuse_trains_only_smm(measurements, tmp_path, monkeypatch):
+    path, _ = measurements
+    profile = rainfall.PROFILES["sanity"]
+    fresh = rainfall.run_profile(profile, data=path)
+    source = tmp_path / "spectral.csv.zst"
+    saved = fresh[fresh.model != "smm"].rename(columns={"model": "spectral_model"})
+    saved.to_csv(source, index=False)
+
+    def unexpected_spectral_fit(*args, **kwargs):
+        pytest.fail("The previous run already contains both spectral models")
+
+    monkeypatch.setattr(sample_efficiency, "KthEigvalMonotone", unexpected_spectral_fit)
+    combined = rainfall.run_profile(profile, data=path, reuse_spectral=source)
+    keys = ["phase", "model", "train_stations"]
+    pd.testing.assert_frame_equal(
+        fresh.sort_values(keys, ignore_index=True),
+        combined.sort_values(keys, ignore_index=True),
+        check_exact=True,
+    )
+    saved.iloc[:-1].to_csv(source, index=False)
+    with pytest.raises(ValueError, match="evaluation fits"):
+        rainfall.run_profile(profile, data=path, reuse_spectral=source)
+
+    saved.assign(split_seed=0).to_csv(source, index=False)
+    with pytest.raises(ValueError, match="split seed"):
+        rainfall.run_profile(profile, data=path, reuse_spectral=source)

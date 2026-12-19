@@ -12,6 +12,11 @@ NIST ?= $(HOME)/datasets/nist_ground/ground.parquet
 RAINFALL ?= $(HOME)/datasets/rainfall/annual_maxima.parquet
 CRITEO ?=
 
+# The retained full rainfall run already contains both spectral arms.
+ifeq ($(PROFILE),full)
+RAINFALL_SPECTRAL ?= local-runs/rainfall_full.csv.zst
+endif
+
 .PHONY: nist rainfall setup notebook test univariate bivariate bivariate-both bivariate-monotone-both higgs-scaling criteo-scaling higgs-robustness
 
 # Avoid multiplying worker pools when several targets are requested with -j.
@@ -36,11 +41,12 @@ univariate bivariate bivariate-monotone-both:
 
 nist: DATA_FILE = $(NIST)
 rainfall: DATA_FILE = $(RAINFALL)
+rainfall: REUSE = $(if $(RAINFALL_SPECTRAL),--reuse-spectral "$(RAINFALL_SPECTRAL)")
 nist rainfall:
 	mkdir -p "$(OUT_DIR)"
 	taskset -c 0-$$(( $(WORKERS) - 1 )) uv run python -m paper.experiments.$@ \
 		--data "$(DATA_FILE)" --profile "$(PROFILE)" --workers "$(WORKERS)" \
-		--out-dir "$(OUT_DIR)"
+		--out-dir "$(OUT_DIR)" $(REUSE)
 
 higgs-scaling:
 	@test -n "$(HIGGS)" || { echo "Set HIGGS to the HIGGS CSV path." >&2; exit 1; }

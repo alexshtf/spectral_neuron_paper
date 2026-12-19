@@ -7,24 +7,25 @@ import pandas as pd
 
 
 ARMS = (
-    (0, "#1763a0", "o-", "Unconstrained"),
-    (2, "#cb5016", "s--", "Triangular Gram"),
+    ("symmetric", "#1763a0", "o-", "Unconstrained"),
+    ("triangular-gram", "#cb5016", "s--", "Triangular Gram"),
+    ("smm", "#047e74", "^:", "SMM"),
 )
 
 
 def paired_scores(fits: pd.DataFrame, size: str, metric: str) -> pd.DataFrame:
     """Keep the two scores from a common subset and initialization together."""
     index = ["dim", size, "data_seed", "init_seed"]
-    return fits.pivot(index=index, columns="n_monotone", values=metric).rename(
-        columns={0: "Unconstrained", 2: "Triangular Gram"}
-    ).rename_axis(columns=None)
+    names = {arm: label for arm, _, _, label in ARMS}
+    paired = fits.pivot(index=index, columns="model", values=metric)
+    return paired[list(names)].rename(columns=names).rename_axis(columns=None)
 
 
 def _panels(fits: pd.DataFrame, size: str, title: str, rows: int):
     dims = sorted(fits.dim.unique())
     sizes = sorted(fits[size].unique())
     fig, axes = plt.subplots(
-        rows, len(dims), figsize=(max(8, 4.2 * len(dims)), 1.4 + 2.25 * rows),
+        rows, len(dims), figsize=(max(10.5, 4.2 * len(dims)), 1.4 + 2.25 * rows),
         sharex=True, sharey="row", squeeze=False,
     )
     fig.subplots_adjust(
@@ -57,7 +58,7 @@ def _band(ax, grouped, color, style, label=None):
 def _legend(fig, ax):
     fig.legend(
         *ax.get_legend_handles_labels(), loc="upper right",
-        bbox_to_anchor=(0.99, 1), ncol=2, frameon=False,
+        bbox_to_anchor=(0.99, 1), ncol=3, frameon=False,
     )
 
 
@@ -68,8 +69,8 @@ def plot_scores(
     for row, (metric, label) in enumerate(metrics.items()):
         axes[row, 0].set_ylabel(label)
         for col, dim in enumerate(dims):
-            for n, color, style, name in ARMS:
-                arm = fits[(fits.dim == dim) & (fits.n_monotone == n)]
+            for model, color, style, name in ARMS:
+                arm = fits[(fits.dim == dim) & (fits.model == model)]
                 _band(axes[row, col], arm.groupby(size)[metric], color, style, name)
     _legend(fig, axes[0, 0])
     return fig
@@ -78,29 +79,35 @@ def plot_scores(
 def plot_differences(
     fits: pd.DataFrame,
     size: str,
-    differences: pd.Series,
+    differences: pd.DataFrame,
     title: str,
-    label: str,
     *,
     duration_violations: bool = False,
 ) -> Figure:
-    fig, axes, dims = _panels(fits, size, title, 2 if duration_violations else 1)
-    axes[0, 0].set_ylabel(label)
-    for col, dim in enumerate(dims):
-        ax = axes[0, col]
-        ax.axhline(0, color="#4a5260", linestyle="--", linewidth=1)
-        _band(ax, differences.loc[dim].groupby(level=size), "#047e74", "o-")
+    """One row per paired contrast, with a common scale across dimensions."""
+    rows = len(differences.columns) + int(duration_violations)
+    fig, axes, dims = _panels(fits, size, title, rows)
+    for row, (label, change) in enumerate(differences.items()):
+        axes[row, 0].set_ylabel(label)
+        for col, dim in enumerate(dims):
+            ax = axes[row, col]
+            ax.axhline(0, color="#4a5260", linestyle="--", linewidth=1)
+            _band(ax, change.loc[dim].groupby(level=size), "#cb5016", "s-")
 
     if duration_violations:
-        axes[1, 0].set_ylabel("Fits with a duration violation")
-        axes[1, 0].yaxis.set_major_formatter(PercentFormatter(1, 0))
+        axes[-1, 0].set_ylabel("Fits with a duration violation")
+        axes[-1, 0].yaxis.set_major_formatter(PercentFormatter(1, 0))
         for col, dim in enumerate(dims):
-            for n, color, style, name in ARMS:
-                arm = fits[(fits.dim == dim) & (fits.n_monotone == n)]
-                any_violation = arm.duration_violation_rate.gt(0)
-                rate = any_violation.groupby(arm[size]).mean()
-                axes[1, col].plot(
-                    rate.index, rate, style, color=color, linewidth=2, label=name
+            for model, color, style, name in ARMS:
+                arm = fits[(fits.dim == dim) & (fits.model == model)]
+                rate = arm.duration_violation_rate.gt(0).groupby(arm[size]).mean()
+                # Open squares keep both constrained arms visible at zero.
+                axes[-1, col].plot(
+                    rate.index, rate, style, color=color, linewidth=2, label=name,
+                    markersize=8 if model == "triangular-gram" else 5,
+                    markerfacecolor="none" if model == "triangular-gram" else color,
+                    clip_on=False,
                 )
-        _legend(fig, axes[1, 0])
+        axes[-1, 0].set_ylim(bottom=0)
+        _legend(fig, axes[-1, 0])
     return fig

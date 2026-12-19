@@ -275,6 +275,42 @@ class KthEigvalMonotone(nn.Module):
         return torch.linalg.eigvalsh(pencil)[..., self.eig_idx]
 
 
+class SmoothMinMax(nn.Module):
+    """Igel (2024), Eqs. 7–8, with monotonicity in the last n_monotone inputs.
+
+    Each group computes a smooth maximum of affine functions. A smooth
+    minimum combines the groups into one score per example. Both reductions
+    share a learned positive inverse temperature.
+    """
+
+    def __init__(
+        self, num_features: int, groups: int, width: int, *, n_monotone: int
+    ) -> None:
+        super().__init__()
+        if min(num_features, groups, width) < 1 or not 0 <= n_monotone <= num_features:
+            raise ValueError("Invalid SMM dimensions or number of monotone features")
+        self.groups = groups
+        self.width = width
+        self.n_monotone = n_monotone
+        self.raw_weight = nn.Parameter(torch.empty(groups * width, num_features))
+        self.bias = nn.Parameter(torch.empty(groups * width))
+        self.log_beta = nn.Parameter(torch.tensor(-1.0))
+        nn.init.trunc_normal_(self.raw_weight)
+        nn.init.trunc_normal_(self.bias)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        weight = self.raw_weight
+        if self.n_monotone:
+            split = weight.shape[1] - self.n_monotone
+            weight = torch.cat((weight[:, :split], weight[:, split:].exp()), dim=1)
+        planes = nn.functional.linear(x, weight, self.bias)
+        planes = planes.unflatten(-1, (self.groups, self.width))
+        beta = self.log_beta.exp()
+        # The inner division and outer multiplication by beta cancel.
+        maxima = torch.logsumexp(beta * planes, dim=-1)
+        return -torch.logsumexp(-maxima, dim=-1) / beta
+
+
 class SparseKthEigval(nn.Module):
     """An unconstrained spectral neuron over weighted sparse feature IDs.
 

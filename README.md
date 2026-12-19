@@ -23,8 +23,10 @@ an unconstrained spectral neuron with weighted sparse feature IDs and sparse
 gradients. Both classes share the same initialization rule for preserving the
 eigenvalue gap and preventing simultaneous diagonalization.
 
-Results identify the coefficients with `spectral_model`: `symmetric`
-or `triangular-gram`, together with `n_monotone`. HIGGS and Criteo use `symmetric`.
+Synthetic experiments use `spectral_model` and `n_monotone` to identify the
+coefficients. Rainfall and NIST use `model` to distinguish `symmetric`,
+`triangular-gram` and `smm`. Both constrained models have `n_monotone=2`.
+HIGGS and Criteo use `symmetric` for their spectral arms.
 Rerun HIGGS scaling before its robustness analysis: old scaling results are
 incompatible with the new model's initialization and tuning.
 
@@ -170,6 +172,22 @@ The [bivariate-both analysis notebook](notebooks/bivariate_monotone_both_fitting
 validates the run, plots the target surfaces and learning curves, and compares
 the two models at the largest training budget.
 
+## Comparing monotone models on rainfall and solar power
+
+Both experiments compare an unconstrained spectral neuron, a triangular Gram
+spectral neuron and a [smooth min-max network (Igel, 2024)](https://proceedings.mlr.press/v235/igel24a.html).
+For spectral dimension `d`, SMM computes a smooth maximum of `(d+1)/2` affine
+functions in each of `d` groups, then a smooth minimum over the groups. The
+last two input slopes of each affine function are exponentials of learned
+weights. The other slopes are free. Both reductions preserve monotonicity.
+
+We use log-sum-exp with a single learned positive inverse temperature,
+initialized with log inverse temperature −1. Raw weights and biases start
+from a standard normal truncated to [−2, 2]. With `n` features, each spectral
+neuron has `(n+1)d(d+1)/2` trainable parameters. SMM has one extra parameter
+for the inverse temperature. Each arm selects its own learning rate, using
+the same subsets, initialization seeds and stopping rule.
+
 ## NIST ground-array solar power
 
 Run `uv run python -m paper.nist_ground` to prepare the one-minute ground-array
@@ -185,9 +203,9 @@ complete inputs. We take the median of at least five backsheet readings in
 [−40, 100] °C from probes 1–9. Probe 10 measures inverter temperature.
 See the [NIST data dictionary](https://www.nist.gov/file/391591).
 
-Run `make nist WORKERS=14` to compare the freely symmetric and triangular Gram
-models. Both use ambient temperature, wind speed, irradiance, and negated module
-temperature. The Gram model constrains the last two coefficients, so predicted
+Run `make nist WORKERS=14` to train all three models. Each uses ambient
+temperature, wind speed, irradiance, and negated module temperature.
+Triangular Gram and SMM constrain the last two inputs, so predicted
 power is nondecreasing in irradiance and nonincreasing in module
 temperature. The file stores DC power in kW. Training divides it by the
 [271 kW rated DC power](https://www.nist.gov/el/beed/heat-transfer-alternative-energy-systems/photovoltaic-testbeds).
@@ -202,7 +220,7 @@ profile takes nested prefixes of 4, 8, …, 1,024 days. We use every retained
 minute of each selected day, standardize inputs on those minutes alone,
 shuffle them each epoch, and fit a fresh model at each budget.
 
-The two arms share the same days, minibatch order and initialization seeds.
+All three arms share the same days, minibatch order and initialization seeds.
 For each budget, dimension (3, 7, 11) and arm, we select the learning rate
 (0.003, 0.01, 0.03) by median best validation RMSE over four day permutations
 and two initializations. We retrain with eight new permutations and six new
@@ -233,24 +251,31 @@ standardization statistics on the training partition.
 
 ### Predicting exceedances at unseen stations
 
-Run `make rainfall WORKERS=14` to compare the unconstrained and triangular Gram
-neurons. `PROFILE=sanity|small|full`, `OUT_DIR`, and `RAINFALL=/path/to/annual_maxima.parquet`
-control the grid, output directory, and input file. The default output is
-`local-runs/rainfall_full.csv.zst`.
+Run `make rainfall WORKERS=14` to train only SMM and combine it with the two
+spectral arms in `local-runs/rainfall_full.csv.zst`. The full run checks the
+saved split seed, training row counts, parameter counts, seed grids and
+selected learning rates before training 576 tuning and 1,152 evaluation
+fits. The 5,184 combined rows go to `local-runs/rainfall_comparison_full.csv.zst`.
+The source file stays unchanged.
+
+Use `make rainfall RAINFALL_SPECTRAL= WORKERS=14` to train all three arms
+from scratch. The `sanity` and `small` profiles train all arms by default.
+Set `RAINFALL_SPECTRAL` to a two-arm file from the same dataset and profile
+to reuse it. Use `RAINFALL` for the input Parquet path and `OUT_DIR` for outputs.
 
 The full experiment varies the number of training stations from 4 to 512 in
 powers of two. A fixed split (seed 2026) reserves 113 stations for validation
 and 113 for testing. Each data seed permutes the remaining 525 stations once.
-Each budget uses a prefix of that permutation and fits a fresh model. Both arms
+Each budget uses a prefix of that permutation and fits a fresh model. All arms
 share station subsets, minibatch orders, threshold draws and initialization seeds.
 
 Each pass shuffles the annual maxima and draws a fresh log-uniform threshold
 between 1 and 256 mm per observation. The model sees the three unit-sphere
 coordinates, elevation, year, log duration and negative log threshold. The first
 six inputs use the selected training stations' means and standard deviations.
-The last uses the known moments of the log-uniform design. Triangular Gram
-coefficients on the last two inputs enforce nondecreasing probability with
-duration and nonincreasing probability with threshold.
+The last uses the known moments of the log-uniform design. Triangular Gram and
+SMM enforce nondecreasing probability with duration and nonincreasing probability
+with threshold.
 
 Validation and test use 17 fixed thresholds spaced uniformly in log space from
 1 to 256 mm. The full profile checks validation log-loss after each block of

@@ -1,9 +1,10 @@
-"""Retrain paired spectral neurons on nested subsets of stations or days."""
+"""Compare models on nested subsets of stations or days."""
 
 import argparse
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
+from enum import StrEnum
 from functools import partial
 from itertools import product
 from math import ceil
@@ -15,13 +16,32 @@ import pandas as pd
 import torch
 from torch import nn
 
-from paper.experiments.results import DEFAULT_RUNS_DIR, write_csv
+from paper.experiments.results import DEFAULT_RUNS_DIR
 from paper.experiments.runner import run_many
 from paper.experiments.scaling import SeedGrid
-from paper.models import ModelSpec, make_model, make_seeded_model
+from paper.models import KthEigvalMonotone, SmoothMinMax, make_seeded_model
 from paper.tasks import TrainTask
 from paper.training import BatchFactory, Objective, evaluate_on, train_events
 from paper.tuning import select_learning_rates
+
+
+class Arm(StrEnum):
+    SYMMETRIC = "symmetric"
+    GRAM = "triangular-gram"
+    SMM = "smm"
+
+    @property
+    def n_monotone(self) -> int:
+        return 0 if self is Arm.SYMMETRIC else 2
+
+    def make_model(self, num_features: int, dim: int) -> nn.Module:
+        if self is Arm.SMM:
+            if dim % 2 == 0:
+                raise ValueError("Matching SMM to a spectral neuron requires odd dim")
+            return SmoothMinMax(
+                num_features, groups=dim, width=(dim + 1) // 2, n_monotone=2
+            )
+        return KthEigvalMonotone(num_features, dim, n_monotone=self.n_monotone)
 
 
 @dataclass(frozen=True)
@@ -34,7 +54,7 @@ class Experiment:
 
     @property
     def curve_columns(self) -> list[str]:
-        return [self.size_column, "dim", "n_monotone"]
+        return [self.size_column, "dim", "model"]
 
 
 @dataclass(frozen=True)
@@ -83,7 +103,8 @@ def profiles(full_sizes: tuple[int, ...]) -> dict[str, Profile]:
 @dataclass(frozen=True)
 class Run:
     size: int
-    spec: ModelSpec
+    dim: int
+    arm: Arm
     lr: float
     data_seed: int
     init_seed: int
@@ -155,7 +176,8 @@ def run_one(
         evaluation=evaluation,
     )
     model = make_seeded_model(
-        partial(make_model, run.spec, experiment.num_features), seed=run.init_seed
+        partial(run.arm.make_model, experiment.num_features, run.dim),
+        seed=run.init_seed,
     )
     rows = len(task.features)
     result = fit_until_plateau(
@@ -168,9 +190,9 @@ def run_one(
         "phase": "evaluation" if evaluation else "tuning",
         experiment.size_column: run.size,
         "train_rows": rows,
-        "spectral_model": run.spec.spectral_model,
-        "dim": run.spec.dim,
-        "n_monotone": run.spec.n_monotone,
+        "model": run.arm.value,
+        "dim": run.dim,
+        "n_monotone": run.arm.n_monotone,
         "num_parameters": sum(p.numel() for p in model.parameters()),
         "data_seed": run.data_seed,
         "init_seed": run.init_seed,
@@ -186,6 +208,7 @@ def run_grid(
     *,
     workers: int,
     progress: bool,
+    arms: tuple[Arm, ...] = tuple(Arm),
 ) -> pd.DataFrame:
     def run_phase(runs: list[Run], *, evaluation: bool) -> pd.DataFrame:
         fit = partial(
@@ -208,11 +231,11 @@ def run_grid(
 
     tuning = run_phase(
         [
-            Run(count, ModelSpec(dim, n), lr, seed, init)
-            for count, dim, n, lr, (seed, init) in product(
+            Run(count, dim, arm, lr, seed, init)
+            for count, dim, arm, lr, (seed, init) in product(
                 profile.train_sizes,
                 profile.dims,
-                (0, 2),
+                arms,
                 profile.lrs,
                 profile.tuning_seeds,
             )
@@ -228,7 +251,8 @@ def run_grid(
         [
             Run(
                 getattr(row, experiment.size_column),
-                ModelSpec(row.dim, row.n_monotone),
+                row.dim,
+                Arm(row.model),
                 row.selected_lr,
                 seed,
                 init,
@@ -242,7 +266,11 @@ def run_grid(
 
 
 def select_evaluations(
-    results: pd.DataFrame, experiment: Experiment, profile: Profile
+    results: pd.DataFrame,
+    experiment: Experiment,
+    profile: Profile,
+    *,
+    arms: tuple[Arm, ...] = tuple(Arm),
 ) -> pd.DataFrame:
     """Validate both seed grids and the validation-only choice of learning rate."""
     tuning = results.loc[results.phase == "tuning"]
@@ -256,7 +284,7 @@ def select_evaluations(
         axes = {
             experiment.size_column: profile.train_sizes,
             "dim": profile.dims,
-            "n_monotone": (0, 2),
+            "model": [arm.value for arm in arms],
             "data_seed": seeds.data_seeds,
             "init_seed": seeds.init_seeds,
         }
@@ -266,6 +294,16 @@ def select_evaluations(
         actual = pd.MultiIndex.from_frame(rows[list(axes)])
         if not actual.sort_values().equals(expected.sort_values()):
             raise ValueError(f"Missing, duplicate or unexpected {phase} fits")
+
+    monotone = results.model.map({arm.value: arm.n_monotone for arm in arms})
+    if not results.n_monotone.eq(monotone).all():
+        raise ValueError("Inconsistent model and monotonicity constraints")
+    count = (experiment.num_features + 1) * results.dim * (results.dim + 1) // 2
+    if not results.num_parameters.eq(count + results.model.eq(Arm.SMM)).all():
+        raise ValueError("Unexpected parameter count for model and dimension")
+    subsets = results.groupby([experiment.size_column, "data_seed"])
+    if subsets.train_rows.nunique().gt(1).any():
+        raise ValueError("Mismatched training subsets")
 
     selected = select_learning_rates(
         tuning,
@@ -283,23 +321,11 @@ def select_evaluations(
     return fits
 
 
-def run_cli(
-    name: str,
-    profiles: dict[str, Profile],
-    default_data: Path,
-    run_profile: Callable,
-) -> None:
+def cli_parser(profiles: dict[str, Profile], default_data: Path) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", choices=profiles, default="sanity")
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--data", type=Path, default=default_data)
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_RUNS_DIR)
     parser.add_argument("--quiet", action="store_true")
-    args = parser.parse_args()
-    results = run_profile(
-        profiles[args.profile],
-        data=args.data.expanduser(),
-        workers=args.workers,
-        progress=not args.quiet,
-    )
-    write_csv(results, args.out_dir / f"{name}_{args.profile}.csv.zst")
+    return parser
