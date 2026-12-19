@@ -10,20 +10,24 @@ import numpy as np
 import pandas as pd
 from torch import nn
 
-from paper.experiments.results import (
+from paper.datasets.synthetic import (
+    SyntheticTask,
+    TargetKind,
+    TargetSpec,
+    make_synthetic_task,
+    make_target,
+)
+from paper.experiments import (
+    experiment_parser,
     result_path,
+    run_many,
+    select_learning_rates,
+    select_rows_at_learning_rates,
     summarize_quantiles,
     write_results,
 )
-from paper.experiments.runner import experiment_parser, run_many
 from paper.models import SpectralNeuron, make_seeded_model
-from paper.targets import TargetKind, TargetSpec, make_target
-from paper.tasks import SyntheticTask, make_synthetic_task
-from paper.training import train_events, validate_checkpoints
-from paper.tuning import (
-    select_learning_rates,
-    select_rows_at_learning_rates,
-)
+from paper.training import REGRESSION_OBJECTIVE, rmse, train_events, validate_checkpoints
 
 FIT_COLUMNS = [
     "model",
@@ -154,15 +158,11 @@ class RunGrid:
         return (Run(*point) for point in product(*self.axes))
 
 
-def rmse(predictions, labels):
-    return nn.functional.mse_loss(predictions, labels).sqrt()
-
-
 def fit(
     task: SyntheticTask, model: nn.Module, *, lr: float, checkpoints: Sequence[int]
 ) -> pd.DataFrame:
     events = fts.pipe(
-        train_events(task, model, lr=lr, checkpoints=checkpoints, loss=nn.functional.mse_loss),
+        train_events(task, model, lr=lr, checkpoints=checkpoints, loss=REGRESSION_OBJECTIVE.loss),
         fts.augment(fts.evaluate((task.x_val, task.y_val), metrics={"val_rmse": rmse})),
         fts.augment(fts.evaluate((task.x_test, task.y_test), metrics={"test_rmse": rmse})),
     )

@@ -7,7 +7,7 @@ from typing import TextIO
 import torch
 from tqdm import tqdm
 
-from paper.experiments.results import DEFAULT_RUNS_DIR
+from .results import DEFAULT_RUNS_DIR
 
 
 def _output_path(value: str) -> Path:

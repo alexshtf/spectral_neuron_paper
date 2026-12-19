@@ -1,0 +1,24 @@
+import numpy as np
+import pytest
+
+from paper.experiments import nist, sample_efficiency
+
+
+def test_nist_tuning_and_paired_evaluation(power_data):
+    path, _ = power_data
+    profile = nist.PROFILES["sanity"]
+    results = nist.run_profile(profile, data=path)
+    assert results.loc[results.phase == "tuning", "test_rmse"].isna().all()
+    fits = sample_efficiency.select_evaluations(results, nist.EXPERIMENT, profile)
+    assert np.isfinite(fits.test_rmse).all()
+    assert (fits.best_epoch <= fits.epochs_trained).all()
+    pairs = fits.groupby(["train_days", "data_seed", "init_seed"])
+    assert pairs.model.nunique().tolist() == [3, 3]
+    assert set(fits.model) == {"symmetric", "triangular-gram", "smm"}
+    assert pairs.train_rows.nunique().eq(1).all()
+    counts = fits.groupby("model").num_parameters.first()
+    assert counts["symmetric"] == counts["triangular-gram"] == counts["smm"] - 1
+    assert fits.loc[fits.train_days == 8, "train_rows"].eq(15).all()
+
+    with pytest.raises(ValueError, match="evaluation fits"):
+        sample_efficiency.select_evaluations(results.iloc[:-1], nist.EXPERIMENT, profile)

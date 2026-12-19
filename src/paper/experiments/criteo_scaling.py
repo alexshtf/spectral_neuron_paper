@@ -7,7 +7,8 @@ import numpy as np
 import pandas as pd
 from torch import nn
 
-from paper.criteo import (
+from paper.datasets import ShuffledEpochs
+from paper.datasets.criteo import (
     NUM_FIELDS,
     CriteoTask,
     EncodedData,
@@ -16,7 +17,7 @@ from paper.criteo import (
     prepare_corpus,
     prepare_encoded_data,
 )
-from paper.experiments import scaling
+from paper.experiments import SeedGrid, scaling
 from paper.experiments.scaling import Run
 from paper.models import (
     FactorizationMachine,
@@ -25,8 +26,6 @@ from paper.models import (
     make_seeded_model,
     matched_fm_rank,
 )
-from paper.shuffling import ShuffledEpochs
-from paper.tuning import SeedGrid
 
 
 @dataclass(frozen=True)

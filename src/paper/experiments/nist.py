@@ -6,7 +6,8 @@ from tempfile import TemporaryDirectory
 
 import pandas as pd
 
-from paper.experiments.results import result_path, write_results
+from paper.datasets.nist import DEFAULT_DATA, FEATURES, prepare_split, prepare_task
+from paper.experiments import result_path, write_results
 from paper.experiments.sample_efficiency import (
     Experiment,
     Profile,
@@ -14,11 +15,8 @@ from paper.experiments.sample_efficiency import (
     profiles,
     run_grid,
 )
-from paper.nist_data import FEATURES, prepare_split, prepare_task
-from paper.nist_ground import DEFAULT_DIR
 from paper.training import REGRESSION_OBJECTIVE
 
-DEFAULT_DATA = DEFAULT_DIR / "ground.parquet"
 EXPERIMENT = Experiment("train_days", len(FEATURES), REGRESSION_OBJECTIVE, 1e-5)
 PROFILES = profiles((4, 8, 16, 32, 64, 128, 256, 512, 1024))
 

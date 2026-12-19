@@ -14,12 +14,25 @@ import pandas as pd
 from torch import nn
 from tqdm import tqdm
 
-from paper.corpus import Corpus, default_cache_dir
-from paper.experiments.results import WRITE_MODES, result_path, summarize_quantiles, write_results
-from paper.experiments.runner import experiment_parser, run_many
-from paper.tasks import Task
-from paper.training import BINARY_OBJECTIVE, evaluate_on, train_events, validate_checkpoints
-from paper.tuning import SeedGrid, TuningGrid, select_learning_rates
+from paper.datasets import Corpus, default_cache_dir
+from paper.experiments import (
+    SeedGrid,
+    TuningGrid,
+    experiment_parser,
+    result_path,
+    run_many,
+    select_learning_rates,
+    summarize_quantiles,
+    write_results,
+)
+from paper.experiments.results import WRITE_MODES
+from paper.training import (
+    BINARY_OBJECTIVE,
+    SplitTask,
+    evaluate_on,
+    train_events,
+    validate_checkpoints,
+)
 
 CURVE_COLUMNS = ["model", "dim", "train_size"]
 TEST_METRICS = ["test_logloss", "test_brier"]
@@ -93,7 +106,7 @@ class Run[T]:
     checkpoints: tuple[int, ...]
 
 
-def run_one(run: Run, *, prepare_run: Callable[[Run], tuple[Task, nn.Module]], phase: str):
+def run_one(run: Run, *, prepare_run: Callable[[Run], tuple[SplitTask, nn.Module]], phase: str):
     task, model = prepare_run(run)
     objective = BINARY_OBJECTIVE
     if phase == "tuning":

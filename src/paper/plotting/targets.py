@@ -4,7 +4,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.figure import Figure
 
-from paper.targets import TargetSpec, make_bivariate_target, make_target
+from paper.datasets.synthetic import TargetSpec, make_bivariate_target, make_target
 
 
 def _gallery_grid(count: int, *, cell_width: float, cell_height: float):

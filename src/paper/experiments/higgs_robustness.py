@@ -8,20 +8,8 @@ import numpy as np
 import pandas as pd
 import torch
 
-from paper.corpus import default_cache_dir
-from paper.experiments.higgs_scaling import (
-    PROFILES,
-    HiggsModelSpec,
-    Profile,
-    prepare_run,
-)
-from paper.experiments.results import DEFAULT_RUNS_DIR, result_path, write_results
-from paper.experiments.runner import experiment_parser, run_many
-from paper.experiments.scaling import (
-    Run,
-    select_evaluations,
-)
-from paper.higgs import (
+from paper.datasets import default_cache_dir
+from paper.datasets.higgs import (
     FEATURE_NAMES,
     NUM_FEATURES,
     OFFICIAL_LAYOUT,
@@ -29,14 +17,31 @@ from paper.higgs import (
     HiggsLayout,
     prepare_corpus,
 )
+from paper.experiments import (
+    DEFAULT_RUNS_DIR,
+    experiment_parser,
+    result_path,
+    run_many,
+    write_results,
+)
+from paper.experiments.higgs_scaling import (
+    PROFILES,
+    HiggsModelSpec,
+    prepare_run,
+)
+from paper.experiments.scaling import (
+    Profile,
+    Run,
+    select_evaluations,
+)
+from paper.experiments.tuning import check_grid
 from paper.models import SpectralNeuron
-from paper.tasks import Batch
 from paper.training import (
     BINARY_OBJECTIVE,
+    Batch,
     evaluating,
     train_events,
 )
-from paper.tuning import check_grid
 
 NOISE_LEVEL = 0.5
 MAGNITUDE_BINS = 16

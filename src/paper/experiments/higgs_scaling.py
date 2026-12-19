@@ -1,6 +1,4 @@
-from bisect import bisect_left
 from functools import partial
-from itertools import pairwise
 from pathlib import Path
 from typing import TextIO
 
@@ -8,9 +6,7 @@ import numpy as np
 import pandas as pd
 from torch import nn
 
-from paper.experiments import scaling
-from paper.experiments.scaling import Profile, Run
-from paper.higgs import (
+from paper.datasets.higgs import (
     NUM_FEATURES,
     OFFICIAL_LAYOUT,
     HiggsCorpus,
@@ -18,30 +14,18 @@ from paper.higgs import (
     HiggsTask,
     prepare_corpus,
 )
-from paper.models import SpectralNeuron, make_seeded_model, spectral_parameter_count
-from paper.tuning import SeedGrid
+from paper.experiments import SeedGrid, scaling
+from paper.experiments.scaling import Profile, Run
+from paper.models import (
+    SpectralNeuron,
+    make_mlp,
+    make_seeded_model,
+    matched_mlp_width,
+    mlp_parameter_count,
+    spectral_parameter_count,
+)
 
 _MLP_DEPTHS = {"mlp-1": 1, "mlp-2": 2, "mlp-3": 3}
-
-
-def mlp_parameter_count(input_dim: int, width: int, depth: int) -> int:
-    return (depth - 1) * width**2 + (input_dim + depth + 1) * width + 1
-
-
-def matched_mlp_width(
-    input_dim: int,
-    depth: int,
-    target_parameters: int,
-) -> int:
-    """Return the positive width closest to a target parameter count."""
-
-    def count(width):
-        return mlp_parameter_count(input_dim, width, depth)
-
-    # Count is strictly increasing and at least the width.
-    upper = bisect_left(range(target_parameters + 1), target_parameters, lo=1, key=count)
-    return min(range(max(1, upper - 1), upper + 1), key=lambda w: abs(count(w) - target_parameters))
-
 
 PROFILES: dict[str, Profile] = {
     "sanity": Profile(
@@ -99,18 +83,7 @@ class HiggsModelSpec(scaling.ModelSpec):
     def make_model(self, input_dim: int = NUM_FEATURES) -> nn.Module:
         if self.variant == "spectral":
             return SpectralNeuron(input_dim, self.dim)
-        return _make_mlp(input_dim, self.width(input_dim), self.depth)
-
-
-def _make_mlp(input_dim: int, width: int, depth: int) -> nn.Sequential:
-    dimensions = (input_dim,) + (width,) * depth + (1,)
-    layers: list[nn.Module] = []
-    for layer_index, (in_features, out_features) in enumerate(pairwise(dimensions)):
-        layers.append(nn.Linear(in_features, out_features))
-        if layer_index < depth:
-            layers.append(nn.ReLU())
-    layers.append(nn.Flatten(start_dim=-2, end_dim=-1))
-    return nn.Sequential(*layers)
+        return make_mlp(input_dim, self.width(input_dim), self.depth)
 
 
 def prepare_run(

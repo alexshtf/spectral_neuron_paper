@@ -23,6 +23,24 @@ initialization seeds. Each `Run` produces one row per checkpoint. Changing
 the fit leaves the seeds and training budgets fixed. The test grid is
 noiseless, so we can compare the two learned functions directly.
 
+## Package interfaces
+
+The packages under [`src/paper/`](src/paper/) expose their public names through
+`__init__.py`. For example, import `HiggsTask` from `paper.datasets.higgs`.
+An experiment can use that task without knowing how the HIGGS cache is stored.
+
+| To change | Start here |
+| --- | --- |
+| Dense or sparse models and their parameter budgets | [`paper.models`](src/paper/models/__init__.py) |
+| Input preparation, splits and batches | [`paper.datasets`](src/paper/datasets/) and its dataset packages |
+| Training events, objectives or stopping rules | [`paper.training`](src/paper/training/__init__.py) |
+| Run grids, validation-based selection and output files | [`paper.experiments`](src/paper/experiments/__init__.py) |
+| Notebook figures | [`paper.plotting`](src/paper/plotting/__init__.py) |
+
+Experiments choose the model, dataset and training policy. The training
+code works with tensors and batch iterators, so it can run without importing
+a dataset or experiment. The [tests](tests/) follow the same package layout.
+
 ## Models and data
 
 A dense model takes features of shape `(..., num_features)` and returns one
@@ -39,7 +57,7 @@ assert model.pencil(x).shape == (2, 4, 5, 5)
 assert model(x).shape == (2, 4)
 ```
 
-[`models.py`](src/paper/models.py) stores a symmetric matrix of dimension
+[`pencil.py`](src/paper/models/pencil.py) stores a symmetric matrix of dimension
 $d$ in $d(d+1)/2$ coordinates. `SymmetricEmbedding` divides each off-diagonal
 coordinate by $\sqrt{2}$ and places it in two symmetric positions. This
 preserves the norm. Its `pack` method is the inverse. For the last
@@ -58,12 +76,20 @@ at most $1/4$, so the initial gap to any other eigenvalue is at least $1/2$.
 The scalar shifts leave this gap unchanged. `SparseSpectralNeuron` uses the
 same rule with $n$ equal to the number of active fields, even for repeated IDs.
 
-[`targets.py`](src/paper/targets.py) defines NumPy target functions.
-[`tasks.py`](src/paper/tasks.py) handles sampling and conversion to tensors.
-A minibatch is `(inputs, labels)`, so `model(*inputs)` works for dense
-`(x,)` and sparse `(feature_ids, feature_values)` inputs. Synthetic tasks
-interleave input and noise draws per minibatch to preserve their seeded
-sequence, then evaluate the target once for the entire training budget.
+Each dataset has a `task.py` that converts its examples to tensors.
+A [batch](src/paper/training/batches.py) is `(inputs, labels)`, so
+`model(*inputs)` works for dense `(x,)` and sparse `(feature_ids, feature_values)`
+inputs. The [synthetic task](src/paper/datasets/synthetic/task.py) interleaves
+input and noise draws per minibatch to preserve the seeded sequence, then
+evaluates the [NumPy target](src/paper/datasets/synthetic/targets.py) once
+for the entire training budget.
+
+The [NIST](src/paper/datasets/nist/) and [rainfall](src/paper/datasets/rainfall/)
+packages each have a `prepare.py` command for turning raw archives into Parquet.
+Their tasks split the data by day or station and fit normalization on the
+chosen training rows. [HIGGS](src/paper/datasets/higgs/) and
+[Criteo](src/paper/datasets/criteo/) each have a `corpus.py` that parses a
+large source file in chunks and opens the resulting memory maps.
 
 ## Training with FitStream
 
@@ -79,15 +105,16 @@ the stream, or take a snapshot with `fts.best_model`.
 | [Rainfall](src/paper/experiments/rainfall.py) | `train_events` | Check after the same kind of epoch block, drawing fresh thresholds in each minibatch. |
 | [HIGGS robustness](src/paper/experiments/higgs_robustness.py) | `train_events` | Use the model at the final budget to measure the effect of perturbing each coordinate. |
 
-[`training.py`](src/paper/training.py) defines `train_events` for exact
+[`events.py`](src/paper/training/events.py) defines `train_events` for exact
 example budgets. One iterator and one set of optimizer states serve every
 checkpoint. `step` counts optimizer updates and `train_size` counts examples.
 Adam updates dense parameters and SparseAdam updates sparse embeddings.
-Batched metrics accumulate totals across observations, so a short last
-batch gets its proper weight.
+[Batched metrics](src/paper/training/metrics.py) accumulate totals across
+observations, so a short last batch gets its proper weight.
 
 For [NIST and rainfall](src/paper/experiments/sample_efficiency.py),
-`fit_until_plateau` augments each check with the validation score.
+[`fit_until_plateau`](src/paper/training/stopping.py) augments each check
+with the validation score.
 `fts.early_stop` uses `min_delta` to decide when to reset patience.
 `fts.best_model` saves every strict improvement, including one smaller than
 `min_delta`. Nonfinite checks count toward patience. `fts.collect` keeps the
@@ -113,16 +140,18 @@ assert [spec.dim for spec in spectral] == [3, 7]
 - [Criteo](src/paper/experiments/criteo_scaling.py) matches the factorization
   machine to the spectral parameter count per feature. Each variant chooses
   bucketed or continuous numeric features.
-- [Dataset I/O](src/paper/io.py) caches ZIP downloads and publishes complete
-  Parquet files. [Corpus I/O](src/paper/corpus.py) prepares memory-mapped arrays in chunks.
-  [HIGGS](src/paper/higgs.py) estimates normalization on the training pool.
-  [Criteo](src/paper/criteo.py) fits the vocabularies and numeric encodings
-  on a training sample. It stores IDs relative to each field's offset.
-- [Shuffling](src/paper/shuffling.py) caches successive permutations by data
+- [Parameter matching](src/paper/models/parameters.py) computes the target
+  widths and ranks for both comparisons.
+- [HIGGS](src/paper/datasets/higgs/corpus.py) estimates normalization on the
+  training pool. [Criteo](src/paper/datasets/criteo/preprocessing.py) fits
+  vocabularies and numeric transforms on a training sample. The
+  [encoder](src/paper/datasets/criteo/encoding.py) stores IDs relative to
+  each field's offset.
+- [Shuffling](src/paper/datasets/shuffling.py) caches successive permutations by data
   seed. Batches can span epochs. Sorting row IDs within a batch improves
   locality and preserves membership.
 
-[`tuning.py`](src/paper/tuning.py) chooses the lowest median validation
+[`tuning.py`](src/paper/experiments/tuning.py) chooses the lowest median validation
 score across seeds, breaking ties toward the lower learning rate. A
 nonfinite trial disqualifies its candidate. Synthetic fits first choose
 the best validation checkpoint within each budget. Scaling groups budgets
@@ -147,5 +176,7 @@ See the [README](README.md) for commands and the
 retained files.
 
 For executable examples of the selection rules, see
-[training](tests/test_training.py), [synthetic fitting](tests/test_synthetic.py),
-[scaling](tests/test_scaling.py) and [early stopping](tests/test_rainfall_experiment.py).
+[training events](tests/training/test_events.py),
+[synthetic fitting](tests/experiments/test_synthetic.py),
+[scaling](tests/experiments/test_scaling.py) and
+[early stopping](tests/training/test_stopping.py).

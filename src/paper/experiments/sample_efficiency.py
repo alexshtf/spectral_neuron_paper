@@ -5,16 +5,19 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import partial
-from itertools import islice, product
-from math import ceil, isfinite
+from itertools import product
 from pathlib import Path
 
-import fitstream as fts
 import pandas as pd
-import torch
 from torch import nn
 
-from paper.experiments.runner import experiment_parser, run_many
+from paper.experiments import (
+    SeedGrid,
+    TuningGrid,
+    experiment_parser,
+    run_many,
+    select_learning_rates,
+)
 from paper.models import (
     SmoothMinMax,
     SpectralNeuron,
@@ -22,10 +25,7 @@ from paper.models import (
     make_seeded_model,
     spectral_parameter_count,
 )
-from paper.rainfall_data import RainfallTask
-from paper.tasks import TensorTask
-from paper.training import BatchFactory, Objective, evaluate_on, train_events
-from paper.tuning import SeedGrid, TuningGrid, select_learning_rates
+from paper.training import Objective, fit_until_plateau
 
 
 class Arm(StrEnum):
@@ -112,92 +112,6 @@ class Run:
     init_seed: int
 
 
-def training_checks(
-    task: TensorTask | RainfallTask,
-    model: nn.Module,
-    *,
-    lr: float,
-    objective: Objective,
-    epochs_per_check: int,
-    max_checks: int,
-):
-    """Yield the model after each block of complete epochs."""
-    if isinstance(task, TensorTask):
-        epochs = fts.epoch_stream(
-            (task.features, task.targets),
-            model,
-            torch.optim.Adam(model.parameters(), lr=lr),
-            objective.loss,
-            batch_size=task.batch_size,
-            generator=torch.Generator().manual_seed(task.seed),
-        )
-        checks = islice(epochs, epochs_per_check - 1, None, epochs_per_check)
-        return fts.take(max_checks)(checks)
-
-    # Rainfall resamples thresholds inside every minibatch.
-    interval = len(task.features) * epochs_per_check
-    return train_events(
-        task,
-        model,
-        lr=lr,
-        loss=objective.loss,
-        checkpoints=range(interval, interval * (max_checks + 1), interval),
-    )
-
-
-def fit_until_plateau(
-    model: nn.Module,
-    task: TensorTask | RainfallTask,
-    validation: BatchFactory,
-    *,
-    experiment: Experiment,
-    lr: float,
-    profile: Profile,
-) -> dict:
-    metric = experiment.objective.validation_metric
-    steps_per_epoch = ceil(len(task.features) / task.batch_size)
-    epochs_per_check = ceil(profile.min_steps_per_check / steps_per_epoch)
-    best_model = fts.best_model(metric)
-
-    def snapshot(event):
-        # Failed checks count toward patience but cannot replace a finite checkpoint.
-        return best_model(event) if isfinite(event[metric]) else {"best_state": None}
-
-    events = fts.pipe(
-        training_checks(
-            task,
-            model,
-            lr=lr,
-            objective=experiment.objective,
-            epochs_per_check=epochs_per_check,
-            max_checks=profile.max_checks,
-        ),
-        fts.augment(evaluate_on("val", validation, experiment.objective.validation)),
-        fts.early_stop(metric, patience=profile.patience, min_delta=experiment.min_delta),
-        fts.augment(snapshot),
-    )
-    # Patience uses min_delta. The snapshot always follows the strict minimum.
-    history, best = fts.collect(
-        events,
-        include=[metric],
-        reducers={"best_state": lambda previous, current: previous if current is None else current},
-    )
-    if best["best_state"] is None:
-        raise ValueError("No finite validation score during training")
-    model.load_state_dict(best["best_state"])
-    best_score, best_check = min(
-        (row[metric], index) for index, row in enumerate(history, 1) if isfinite(row[metric])
-    )
-    epochs = len(history) * epochs_per_check
-    return {
-        metric: best_score,
-        "best_epoch": best_check * epochs_per_check,
-        "epochs_trained": epochs,
-        "steps_trained": epochs * steps_per_epoch,
-        "reached_cap": len(history) == profile.max_checks,
-    }
-
-
 def run_one(
     run: Run,
     *,
@@ -222,9 +136,12 @@ def run_one(
         model,
         task,
         validation.batches,
-        experiment=experiment,
+        objective=experiment.objective,
         lr=run.lr,
-        profile=profile,
+        min_steps_per_check=profile.min_steps_per_check,
+        max_checks=profile.max_checks,
+        patience=profile.patience,
+        min_delta=experiment.min_delta,
     )
     if test is not None:
         result.update(test.evaluate(model))

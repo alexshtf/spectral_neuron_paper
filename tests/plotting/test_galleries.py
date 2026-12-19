@@ -1,5 +1,5 @@
+from paper.datasets.synthetic import TargetSpec
 from paper.plotting import plot_bivariate_target_gallery
-from paper.targets import TargetSpec
 
 
 def test_plot_bivariate_target_gallery_draws_contours():

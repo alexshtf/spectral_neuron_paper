@@ -1,0 +1,48 @@
+"""Seeded initialization and parameter counts for capacity-matched models."""
+
+from bisect import bisect_left
+from collections.abc import Callable
+
+import torch
+from torch import nn
+
+from .pencil import symmetric_size
+
+
+def make_seeded_model[T: nn.Module](factory: Callable[..., T], *args, seed: int, **kwargs) -> T:
+    """Construct a model deterministically without changing the ambient RNG."""
+    with torch.random.fork_rng():
+        torch.manual_seed(seed)
+        return factory(*args, **kwargs)
+
+
+def count_parameters(model: nn.Module) -> int:
+    return sum(p.numel() for p in model.parameters() if p.requires_grad)
+
+
+def spectral_parameter_count(input_dim: int, dim: int) -> int:
+    return (input_dim + 1) * symmetric_size(dim)
+
+
+def matched_fm_rank(spectral_dim: int) -> int:
+    """Match FM and spectral models by per-feature parameter width."""
+    return symmetric_size(spectral_dim) - 1
+
+
+def mlp_parameter_count(input_dim: int, width: int, depth: int) -> int:
+    return (depth - 1) * width**2 + (input_dim + depth + 1) * width + 1
+
+
+def matched_mlp_width(
+    input_dim: int,
+    depth: int,
+    target_parameters: int,
+) -> int:
+    """Return the positive width closest to a target parameter count."""
+
+    def count(width):
+        return mlp_parameter_count(input_dim, width, depth)
+
+    # Count is strictly increasing and at least the width.
+    upper = bisect_left(range(target_parameters + 1), target_parameters, lo=1, key=count)
+    return min(range(max(1, upper - 1), upper + 1), key=lambda w: abs(count(w) - target_parameters))

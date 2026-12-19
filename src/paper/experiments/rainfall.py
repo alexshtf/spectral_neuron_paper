@@ -5,7 +5,8 @@ from pathlib import Path
 
 import pandas as pd
 
-from paper.experiments.results import result_path, write_results
+from paper.datasets.rainfall import DEFAULT_DATA, NUM_FEATURES, StationSplit, prepare_task
+from paper.experiments import result_path, write_results
 from paper.experiments.sample_efficiency import (
     Arm,
     Experiment,
@@ -15,11 +16,8 @@ from paper.experiments.sample_efficiency import (
     run_grid,
     select_evaluations,
 )
-from paper.rainfall import DEFAULT_DIR
-from paper.rainfall_data import NUM_FEATURES, StationSplit, prepare_task
 from paper.training import BINARY_OBJECTIVE
 
-DEFAULT_DATA = DEFAULT_DIR / "annual_maxima.parquet"
 SPLIT_SEED = 2026
 EXPERIMENT = Experiment("train_stations", NUM_FEATURES, BINARY_OBJECTIVE, 1e-4)
 PROFILES = profiles((4, 8, 16, 32, 64, 128, 256, 512))

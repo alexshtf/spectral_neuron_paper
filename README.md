@@ -11,7 +11,7 @@ eigenvalue. The experiments study whether these models are straightforward to
 train and improve with scale while retaining useful spectral structure, such as
 shape control and explicit feature-sensitivity bounds.
 
-[SpectralNeuron](src/paper/models.py) takes dense features. Its last
+[SpectralNeuron](src/paper/models/dense.py) takes dense features. Its last
 `n_monotone` coefficients are positive semidefinite, each represented by a
 lower-triangular factor. The intercept and the remaining coefficients are
 freely symmetric. Set `n_monotone=0` for an unconstrained fit, `1` for the
@@ -48,10 +48,15 @@ uv run jupyter lab
 For a guided walkthrough of the architecture and end-to-end experiment flows,
 see [Code structure](code_structure.md).
 
-- `src/paper/models.py` implements the spectral and comparison models.
-- `src/paper/targets.py`, `tasks.py`, `training.py`, and `tuning.py` contain the
-  reusable synthetic-data and training components.
-- `src/paper/experiments/` contains the executable experiment modules.
+- [`paper.models`](src/paper/models/) implements dense and sparse models,
+  their initialization and parameter counts.
+- [`paper.datasets`](src/paper/datasets/) groups data preparation, splits
+  and tensor batches by dataset. It also contains the synthetic targets.
+- [`paper.training`](src/paper/training/) provides FitStream event sources,
+  validation metrics and early stopping.
+- [`paper.experiments`](src/paper/experiments/) defines the experiment grids,
+  CLI commands, learning-rate selection and result files.
+- [`paper.plotting`](src/paper/plotting/) provides the figure functions.
 - `notebooks/` loads saved results, summarizes them, and produces the figures.
 - `local-runs/` contains experiment outputs, retained results, and their
   [provenance manifest](local-runs/README.md).
@@ -162,7 +167,7 @@ the same subsets, initialization seeds and stopping rule.
 
 ## NIST ground-array solar power
 
-Run `uv run python -m paper.nist_ground` to prepare the one-minute ground-array
+Run `uv run python -m paper.datasets.nist.prepare` to prepare the one-minute ground-array
 measurements from the [NIST PV portal](https://pvdata.nist.gov/). The optional
 positional argument changes the default directory, `~/datasets/nist_ground`.
 The script caches the 2015–2020 ZIP archives under `raw/` and writes
@@ -206,7 +211,7 @@ to override the defaults. The full run writes `local-runs/nist_full.parquet`.
 
 ## Canadian annual rainfall maxima
 
-Run `uv run python -m paper.rainfall` to prepare the
+Run `uv run python -m paper.datasets.rainfall.prepare` to prepare the
 [ECCC short-duration rainfall archive](https://collaboration.cmc.ec.gc.ca/cmc/climate/Engineer_Climate/IDF/)
 (version 3.40). The optional directory argument defaults to `~/datasets/rainfall`.
 The script caches the ZIP in `raw/` and writes `citation.bib` and
@@ -298,8 +303,11 @@ are standardized using training-only statistics.
 Criteo uses the first 80% of rows for training, the next 10% for validation,
 and the final 10% for test. Its 13 numeric and 26 categorical fields are fitted
 on a reproducible sample of the training split. Categorical values receive
-exact field-local IDs; numeric fields use either buckets or a hybrid continuous
-representation.
+exact field-local IDs. Numeric fields use either buckets or a hybrid continuous
+representation. Each preprocessing directory stores the fitted parameters in
+`parameters.pkl.zstd`. If you have a cache from before the package reorganization,
+the next run refits those parameters from the same seeded sample and reuses
+the corpus, permutations and encoded arrays.
 
 Use the sanity profile to check data preparation and training. The robustness
 experiment reads the selected rates from HIGGS scaling in the same directory.

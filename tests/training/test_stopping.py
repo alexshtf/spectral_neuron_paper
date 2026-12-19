@@ -1,0 +1,76 @@
+from dataclasses import replace
+
+import pytest
+import torch
+from torch import nn
+
+from paper.training import (
+    BINARY_OBJECTIVE,
+    REGRESSION_OBJECTIVE,
+    TensorTask,
+    epoch_checkpoints,
+    fit_until_plateau,
+)
+
+
+def test_checkpoints_cover_whole_epochs_without_consuming_extra_batches():
+    # Two epochs per check, including the partial final batch. Consuming the
+    # bounded stream must not advance the optimizer past the last check.
+    def train_epochs(data):
+        seen = []
+        model = torch.nn.Sequential(torch.nn.Linear(4, 1), torch.nn.Flatten(start_dim=0))
+        model.register_forward_pre_hook(lambda _, args: seen.append(args[0]))
+        checks = epoch_checkpoints(
+            data,
+            model,
+            lr=0.01,
+            objective=REGRESSION_OBJECTIVE,
+            epochs_per_check=2,
+            max_checks=2,
+        )
+        assert not seen
+        assert [event["step"] for event in checks] == [2, 4]
+        return torch.cat(seen).reshape(4, len(data.features), 4)
+
+    task = TensorTask(torch.arange(28.0).reshape(7, 4), torch.ones(7), seed=1, batch_size=3)
+    epochs = train_epochs(task)
+    torch.testing.assert_close(epochs, train_epochs(task))
+    for x in epochs:
+        torch.testing.assert_close(x.sort(dim=0).values, task.features.sort(dim=0).values)
+
+
+@pytest.mark.parametrize(
+    ("scores", "best_epoch"),
+    [
+        ([0.6, 0.3, 0.4, 0.5], 2),
+        ([0.6, 0.3, float("nan"), float("inf")], 2),
+        # A tiny improvement updates the snapshot without resetting patience.
+        ([0.6, 0.3, 0.29999, 0.29999], 3),
+    ],
+)
+def test_stopping_restores_validation_minimum(scores, best_epoch):
+    task = TensorTask(torch.ones(4, 1), torch.ones(4, 1), seed=1, batch_size=4)
+    model = nn.Linear(1, 1, bias=False)
+    nn.init.zeros_(model.weight)
+    checkpoints = []
+
+    def validate(model, batches):
+        checkpoints.append(model.weight.detach().clone())
+        return {"logloss": scores[len(checkpoints) - 1]}
+
+    result = fit_until_plateau(
+        model,
+        task,
+        validation=lambda: (),
+        objective=replace(BINARY_OBJECTIVE, validation=validate),
+        lr=0.01,
+        min_steps_per_check=1,
+        max_checks=6,
+        patience=2,
+        min_delta=1e-4,
+    )
+    assert result["steps_trained"] == 4
+    assert result["best_epoch"] == best_epoch
+    assert result["val_logloss"] == min(scores)
+    assert not result["reached_cap"]
+    torch.testing.assert_close(model.weight, checkpoints[best_epoch - 1])
