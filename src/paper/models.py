@@ -5,9 +5,6 @@ import torch
 from torch import nn
 
 
-SPECTRAL_MODEL = "symmetric"
-
-
 def make_seeded_model[T: nn.Module](factory: Callable[..., T], *args, seed: int, **kwargs) -> T:
     """Construct a model deterministically without changing the ambient RNG."""
     with torch.random.fork_rng():

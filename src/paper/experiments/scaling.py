@@ -1,367 +1,243 @@
+import argparse
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
+from functools import partial
 from itertools import product
-from typing import TextIO
+from math import ceil
+from pathlib import Path
+from typing import ClassVar, Self, TextIO
 
-import numpy as np
+import fitstream as fts
 import pandas as pd
 from torch import nn
 from tqdm import tqdm
 
-from paper.experiments.results import summarize_quantiles
-from paper.experiments.runner import run_many
+from paper.corpus import Corpus, default_cache_dir
+from paper.experiments.results import WRITE_MODES, result_path, summarize_quantiles, write_results
+from paper.experiments.runner import experiment_parser, run_many
 from paper.tasks import Task
-from paper.training import (
-    Objective,
-    fit_test_trajectory,
-    fit_validation_trajectory,
-)
-from paper.tuning import (
-    SeedGrid,
-    same_learning_rates,
-    select_learning_rates,
-    select_rows_at_learning_rates,
-)
+from paper.training import BINARY_OBJECTIVE, evaluate_on, train_events, validate_checkpoints
+from paper.tuning import SeedGrid, TuningGrid, select_learning_rates
 
-
-PROTOCOL = "repeated_shuffle"
-
-_TIMING_COLUMNS = ("train_seconds", "val_seconds", "test_seconds")
-
-
-@dataclass(frozen=True)
-class ScalingSchema:
-    experiment_columns: tuple[str, ...]
-    model_columns: tuple[str, ...]
-    model_spec_columns: tuple[str, ...]
-    validation_metric: str
-    test_metrics: tuple[str, ...]
-
-    @property
-    def identity_columns(self) -> tuple[str, ...]:
-        return (
-            *self.experiment_columns,
-            "phase",
-            "train_size",
-            "data_seed",
-            *self.model_columns,
-            "lr",
-            "init_seed",
-        )
-
-    @property
-    def curve_columns(self) -> tuple[str, ...]:
-        return (*self.experiment_columns, *self.model_columns, "train_size")
-
-    @property
-    def raw_columns(self) -> tuple[str, ...]:
-        return (
-            *self.identity_columns,
-            self.validation_metric,
-            *self.test_metrics,
-        )
+CURVE_COLUMNS = ["model", "dim", "train_size"]
+TEST_METRICS = ["test_logloss", "test_brier"]
+RAW_COLUMNS = [
+    "train_pool_size",
+    "phase",
+    "train_size",
+    "data_seed",
+    "model",
+    "dim",
+    "lr",
+    "init_seed",
+    BINARY_OBJECTIVE.validation_metric,
+    *TEST_METRICS,
+]
 
 
 @dataclass(frozen=True)
-class RunConfig[T]:
+class Profile(TuningGrid):
+    batch_size: int = 4096
+
+    def __post_init__(self):
+        validate_checkpoints(self.train_sizes, batch_size=self.batch_size)
+
+    def prepare_orders(self, corpus: Corpus, *, evaluation_only: bool = False):
+        seeds = set(self.evaluation_seeds.data_seeds)
+        if not evaluation_only:
+            seeds.update(self.tuning_seeds.data_seeds)
+        orders = {seed: corpus.shuffled_epochs(seed) for seed in sorted(seeds)}
+        for order in orders.values():
+            order.prepare(ceil(self.train_sizes[-1] / corpus.train_stop))
+        return orders
+
+
+@dataclass(frozen=True)
+class ModelSpec:
+    variant: str
+    dim: int = 0
+
+    baselines: ClassVar[tuple[str, ...]] = ("linear",)
+    scaled: ClassVar[tuple[str, ...]] = ("spectral",)
+
+    @classmethod
+    def variants(cls) -> tuple[str, ...]:
+        return cls.baselines + cls.scaled
+
+    @classmethod
+    def grid(cls, profile: Profile, variant: str | None = None) -> list[Self]:
+        """Include each baseline once and compare the other models at each capacity."""
+        specs = [cls(name) for name in cls.baselines]
+        specs.extend(cls(name, dim) for dim, name in product(profile.dims, cls.scaled))
+        if variant is None:
+            return specs
+        if variant not in cls.variants():
+            raise ValueError(f"unknown variant {variant!r}")
+        return [spec for spec in specs if spec.variant == variant]
+
+    def __post_init__(self):
+        if self.variant not in self.variants():
+            raise ValueError(f"unknown variant {self.variant!r}")
+        if self.dim < 0 or (self.variant in self.baselines) != (self.dim == 0):
+            raise ValueError("use dim=0 for linear baselines and a positive dim otherwise")
+
+
+@dataclass(frozen=True)
+class Run[T]:
     data_seed: int
     model_spec: T
     lr: float
     init_seed: int
-
-
-@dataclass(frozen=True)
-class SelectedRun[T]:
-    config: RunConfig[T]
-    test_checkpoints: tuple[int, ...]
-
-
-@dataclass(frozen=True)
-class ScalingRunner[T]:
-    schema: ScalingSchema
     checkpoints: tuple[int, ...]
-    objective: Objective
-    make_task_model: Callable[[RunConfig[T]], tuple[Task, nn.Module]]
-    metadata: Callable[[RunConfig[T], nn.Module], Mapping[str, object]]
-
-    def _format_trajectory(
-        self,
-        trajectory: pd.DataFrame,
-        *,
-        phase: str,
-        config: RunConfig[T],
-        model: nn.Module,
-    ) -> pd.DataFrame:
-        return trajectory.assign(
-            phase=phase,
-            **self.metadata(config, model),
-        ).reindex(columns=(*self.schema.raw_columns, *_TIMING_COLUMNS))
-
-    def tune(self, config: RunConfig[T]) -> pd.DataFrame:
-        task, model = self.make_task_model(config)
-        trajectory = fit_validation_trajectory(
-            task,
-            model,
-            objective=self.objective,
-            lr=config.lr,
-            checkpoints=self.checkpoints,
-        )
-        return self._format_trajectory(
-            trajectory,
-            phase="tuning",
-            config=config,
-            model=model,
-        )
-
-    def evaluate(self, selected: SelectedRun[T]) -> pd.DataFrame:
-        task, model = self.make_task_model(selected.config)
-        checkpoints = tuple(
-            checkpoint
-            for checkpoint in self.checkpoints
-            if checkpoint <= max(selected.test_checkpoints)
-        )
-        trajectory = fit_test_trajectory(
-            task,
-            model,
-            objective=self.objective,
-            lr=selected.config.lr,
-            checkpoints=checkpoints,
-            test_checkpoints=selected.test_checkpoints,
-        )
-        return self._format_trajectory(
-            trajectory,
-            phase="evaluation",
-            config=selected.config,
-            model=model,
-        )
 
 
-def tuning_configs[T](
-    model_specs: tuple[T, ...],
-    lrs: tuple[float, ...],
-    seeds: SeedGrid,
-) -> tuple[RunConfig[T], ...]:
-    return tuple(
-        RunConfig(data_seed, model_spec, lr, init_seed)
-        for data_seed, model_spec, lr, init_seed in product(
-            seeds.data_seeds,
-            model_specs,
-            lrs,
-            seeds.init_seeds,
-        )
+def run_one(run: Run, *, prepare_run: Callable[[Run], tuple[Task, nn.Module]], phase: str):
+    task, model = prepare_run(run)
+    objective = BINARY_OBJECTIVE
+    if phase == "tuning":
+        metrics = evaluate_on("val", task.val_batches, objective.validation)
+    else:
+        metrics = evaluate_on("test", task.test_batches, objective.test)
+    events = fts.pipe(
+        train_events(task, model, lr=run.lr, checkpoints=run.checkpoints, loss=objective.loss),
+        fts.augment(metrics),
+    )
+    return fts.collect_pd(events).assign(
+        phase=phase,
+        data_seed=run.data_seed,
+        init_seed=run.init_seed,
+        lr=run.lr,
+        model=run.model_spec.variant,
+        dim=run.model_spec.dim,
     )
 
 
 def _report_timings(
     phase: str,
-    evaluation_prefix: str,
     results: list[pd.DataFrame],
     progress_file: TextIO | None,
 ) -> None:
+    evaluation_prefix = "val" if phase == "tuning" else "test"
     train_seconds = sum(result["train_seconds"].iloc[-1] for result in results)
-    evaluation_seconds = sum(
-        result[f"{evaluation_prefix}_seconds"].iloc[-1] for result in results
-    )
+    evaluation_seconds = sum(result[f"{evaluation_prefix}_seconds"].iloc[-1] for result in results)
     evaluation = "validation" if evaluation_prefix == "val" else "test"
     tqdm.write(
-        f"{phase} aggregate trajectory time: "
+        f"{phase.title()} aggregate trajectory time: "
         f"training={timedelta(seconds=round(train_seconds))}, "
         f"{evaluation}={timedelta(seconds=round(evaluation_seconds))}",
         file=sys.stderr if progress_file is None else progress_file,
     )
 
 
-def run_tuning_and_evaluation[T](
-    configs: Sequence[RunConfig[T]],
+def run_grid(
+    profile: Profile,
+    specs: Sequence[ModelSpec],
+    prepare_run: Callable,
     *,
-    runner: ScalingRunner[T],
-    select_evaluation_runs: Callable[[pd.DataFrame], Sequence[SelectedRun[T]]],
+    train_pool_size: int,
     workers: int,
     progress: bool,
     progress_file: TextIO | None,
 ) -> pd.DataFrame:
-    tuning_results = run_many(
-        runner.tune,
-        configs,
-        workers=workers,
-        desc="Tuning (train + validation)",
-        unit="trajectory",
-        progress=progress,
-        progress_file=progress_file,
-    )
-    if progress:
-        _report_timings("Tuning", "val", tuning_results, progress_file)
-    tuning = pd.concat(tuning_results, ignore_index=True)
-
-    evaluation_results = run_many(
-        runner.evaluate,
-        select_evaluation_runs(tuning),
-        workers=workers,
-        desc="Evaluation (retrain + test)",
-        unit="trajectory",
-        progress=progress,
-        progress_file=progress_file,
-    )
-    if progress:
-        _report_timings("Evaluation", "test", evaluation_results, progress_file)
-
-    evaluation = pd.concat(evaluation_results, ignore_index=True)
-    return pd.concat((tuning, evaluation), ignore_index=True)
-
-
-def select_evaluation_runs[T](
-    tuning: pd.DataFrame,
-    *,
-    schema: ScalingSchema,
-    evaluation_seeds: SeedGrid,
-    model_specs: Mapping[tuple[object, ...], T],
-) -> tuple[SelectedRun[T], ...]:
-    experiments = tuning[list(schema.experiment_columns)].drop_duplicates()
-    if len(experiments) != 1:
-        raise ValueError("selected runs require exactly one experiment")
-
-    test_checkpoints: dict[RunConfig[T], list[int]] = {}
-    for row in select_learning_rates(
-        tuning,
-        curve_columns=schema.curve_columns,
-        validation_metric=schema.validation_metric,
-    ).itertuples(index=False):
-        model_key = tuple(
-            getattr(row, column) for column in schema.model_spec_columns
+    def run_phase(phase, runs, desc):
+        frames = run_many(
+            partial(run_one, prepare_run=prepare_run, phase=phase),
+            runs,
+            workers=workers,
+            desc=desc,
+            unit="trajectory",
+            progress=progress,
+            progress_file=progress_file,
         )
-        for data_seed, init_seed in evaluation_seeds:
-            config = RunConfig(
-                data_seed=data_seed,
-                model_spec=model_specs[model_key],
-                lr=row.selected_lr,
-                init_seed=init_seed,
-            )
-            test_checkpoints.setdefault(config, []).append(int(row.train_size))
+        if progress:
+            _report_timings(phase, frames, progress_file)
+        return pd.concat(frames, ignore_index=True)
 
+    seeds = profile.tuning_seeds
+    candidates = [
+        Run(data, spec, lr, init, profile.train_sizes)
+        for data, spec, lr, init in product(seeds.data_seeds, specs, profile.lrs, seeds.init_seeds)
+    ]
+    tuning = run_phase("tuning", candidates, "Tuning (train + validation)")
+    selected = select_evaluation_runs(tuning, profile.evaluation_seeds, specs)
+    evaluation = run_phase("evaluation", selected, "Evaluation (retrain + test)")
+    results = pd.concat([tuning, evaluation], ignore_index=True)
+    return results.assign(train_pool_size=train_pool_size).loc[:, RAW_COLUMNS]
+
+
+def _selected_rates(tuning: pd.DataFrame) -> pd.DataFrame:
+    return select_learning_rates(
+        tuning,
+        curve_columns=CURVE_COLUMNS,
+        validation_metric=BINARY_OBJECTIVE.validation_metric,
+    )
+
+
+def select_evaluation_runs[T: ModelSpec](
+    tuning: pd.DataFrame,
+    evaluation_seeds: SeedGrid,
+    specs: Sequence[T],
+) -> tuple[Run[T], ...]:
+    """Share a trajectory across all budgets that selected the same learning rate."""
+    models = {(spec.variant, spec.dim): spec for spec in specs}
+    rates = _selected_rates(tuning)
+    groups = rates.groupby(["model", "dim", "selected_lr"], sort=False).train_size
     return tuple(
-        SelectedRun(config, tuple(sorted(set(sizes))))
-        for config, sizes in test_checkpoints.items()
+        Run(data, models[model, dim], lr, init, tuple(sorted(sizes)))
+        for (model, dim, lr), sizes in groups
+        for data, init in evaluation_seeds
     )
 
 
 def select_evaluations(
-    raw: pd.DataFrame,
-    *,
-    schema: ScalingSchema,
+    raw: pd.DataFrame, profile: Profile, specs: Sequence[ModelSpec]
 ) -> pd.DataFrame:
-    learning_rates = select_learning_rates(
-        raw.loc[raw["phase"] == "tuning"],
-        curve_columns=schema.curve_columns,
-        validation_metric=schema.validation_metric,
-    )
-    return select_rows_at_learning_rates(
-        raw.loc[raw["phase"] == "evaluation"],
-        learning_rates,
-        curve_columns=schema.curve_columns,
+    """Check the two seed grids and the validation-only choice of learning rate."""
+    if list(raw) != RAW_COLUMNS:
+        raise ValueError("incompatible scaling result schema")
+    if raw.train_pool_size.nunique(dropna=False) != 1:
+        raise ValueError("inconsistent training pools")
+    if raw.loc[raw.phase == "evaluation", BINARY_OBJECTIVE.validation_metric].notna().any():
+        raise ValueError("validation metrics belong only to tuning")
+    return profile.select_evaluations(
+        raw,
+        models=[(spec.variant, spec.dim) for spec in specs],
+        size_column="train_size",
+        validation_metric=BINARY_OBJECTIVE.validation_metric,
     )
 
 
-def summarize_evaluations(
-    evaluations: pd.DataFrame,
-    *,
-    schema: ScalingSchema,
+def summarize_results(
+    raw: pd.DataFrame, profile: Profile, specs: Sequence[ModelSpec]
 ) -> pd.DataFrame:
     return summarize_quantiles(
-        evaluations,
-        group_columns=(*schema.curve_columns, "selected_lr"),
-        metrics=schema.test_metrics,
+        select_evaluations(raw, profile, specs),
+        group_columns=["train_pool_size", *CURVE_COLUMNS, "selected_lr"],
+        metrics=TEST_METRICS,
     )
 
 
-def _row_set(frame: pd.DataFrame, columns: Sequence[str]) -> set[tuple[object, ...]]:
-    return set(frame[list(columns)].itertuples(index=False, name=None))
+def build_arg_parser(profiles, variants, chunk_size) -> argparse.ArgumentParser:
+    parser = experiment_parser(profiles)
+    parser.add_argument("--data", type=Path, required=True)
+    parser.add_argument("--cache-dir", type=Path)
+    parser.add_argument("--variant", choices=variants)
+    parser.add_argument("--chunk-size", type=int, default=chunk_size)
+    parser.add_argument("--write-mode", choices=WRITE_MODES, default="overwrite")
+    return parser
 
 
-def validate_results(
-    raw: pd.DataFrame,
-    *,
-    schema: ScalingSchema,
-    expected_model_rows: Sequence[Mapping[str, object]],
-    train_sizes: Sequence[int],
-    learning_rates: Sequence[float],
-    tuning_seeds: SeedGrid,
-    evaluation_seeds: SeedGrid,
-) -> dict[str, object]:
-    """Validate one complete tuning-and-evaluation scaling experiment."""
-    if tuple(raw.columns) != schema.raw_columns:
-        raise ValueError("incompatible result schema")
-    if raw[list(schema.identity_columns)].isna().any().any():
-        raise ValueError("run identity columns must not contain missing values")
-    if raw.duplicated(list(schema.identity_columns)).any():
-        raise ValueError("results contain duplicate trajectory checkpoints")
-
-    experiments = raw[list(schema.experiment_columns)].drop_duplicates()
-    if len(experiments) != 1:
-        raise ValueError("results must contain exactly one experiment")
-    experiment = experiments.iloc[0].to_dict()
-
-    if set(raw["phase"]) != {"tuning", "evaluation"}:
-        raise ValueError("results must contain tuning and evaluation phases")
-
-    expected_models = {
-        tuple(row[column] for column in schema.model_columns)
-        for row in expected_model_rows
-    }
-    observed_models = _row_set(raw, schema.model_columns)
-    if observed_models != expected_models:
-        raise ValueError(
-            "model/capacity grid mismatch; capacity metadata must be consistent"
-        )
-
-    experiment_row = tuple(
-        experiment[column] for column in schema.experiment_columns
+def run_cli(name, args, profiles, run_profile):
+    raw = run_profile(
+        profiles[args.profile],
+        raw_path=args.data,
+        cache_dir=args.cache_dir or default_cache_dir(args.data),
+        chunk_size=args.chunk_size,
+        workers=args.workers,
+        variant=args.variant,
+        progress=not args.quiet,
     )
-    expected_curves = {
-        (*experiment_row, *model, train_size)
-        for model in expected_models
-        for train_size in train_sizes
-    }
-    tuning = raw.loc[raw["phase"] == "tuning"]
-    evaluation = raw.loc[raw["phase"] == "evaluation"]
-    for phase, rows in (("tuning", tuning), ("evaluation", evaluation)):
-        observed_curves = _row_set(rows, schema.curve_columns)
-        if observed_curves != expected_curves:
-            raise ValueError(f"{phase} has an incomplete model/checkpoint grid")
-
-    if tuning[list(schema.test_metrics)].notna().any().any():
-        raise ValueError("tuning rows must not contain test metrics")
-    if evaluation[schema.validation_metric].notna().any():
-        raise ValueError("evaluation rows must not contain validation metrics")
-    if not np.isfinite(
-        evaluation[list(schema.test_metrics)].to_numpy(dtype=float)
-    ).all():
-        raise ValueError("evaluation test metrics must be finite")
-
-    expected_tuning_seeds = set(tuning_seeds)
-    for curve, rows in tuning.groupby(list(schema.curve_columns)):
-        if not same_learning_rates(rows["lr"], learning_rates):
-            raise ValueError(f"incomplete tuning learning-rate grid for {curve}")
-        for lr, lr_rows in rows.groupby("lr"):
-            seeds = _row_set(lr_rows, ("data_seed", "init_seed"))
-            if seeds != expected_tuning_seeds:
-                raise ValueError(f"incomplete tuning seeds for {curve}, lr={lr:g}")
-
-    selected_lrs = select_learning_rates(
-        tuning,
-        curve_columns=schema.curve_columns,
-        validation_metric=schema.validation_metric,
-    ).set_index(list(schema.curve_columns))["selected_lr"]
-    expected_evaluation_seeds = set(evaluation_seeds)
-    for curve, rows in evaluation.groupby(list(schema.curve_columns)):
-        seeds = _row_set(rows, ("data_seed", "init_seed"))
-        if seeds != expected_evaluation_seeds:
-            raise ValueError(f"incomplete evaluation seeds for {curve}")
-        lrs = rows["lr"].unique()
-        if len(lrs) != 1 or not np.isclose(
-            lrs[0], selected_lrs.loc[curve], rtol=1e-12, atol=0
-        ):
-            raise ValueError(f"evaluation does not use the selected LR for {curve}")
-
-    return experiment
+    out = args.out or result_path(name, args.profile, args.variant, directory=args.out_dir)
+    write_results(raw, out, write_mode=args.write_mode)

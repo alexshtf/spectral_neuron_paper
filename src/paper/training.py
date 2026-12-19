@@ -6,40 +6,17 @@ from dataclasses import dataclass
 from functools import partial
 from itertools import pairwise
 from time import perf_counter
-from typing import Any
 
 import fitstream as fts
-import pandas as pd
 import torch
 from torch import nn
 from torch.nn import functional as F
 
-from paper.tasks import Batch, Task, TrainTask
+from paper.tasks import Batch, TrainTask
 
-type EventRecord = dict[str, Any]
 type BatchFactory = Callable[[], Iterable[Batch]]
 type Loss = Callable[[torch.Tensor, torch.Tensor], torch.Tensor]
 type Evaluator = Callable[[nn.Module, Iterable[Batch]], dict[str, float]]
-
-
-def _checkpoints(values: Iterable[int]) -> tuple[int, ...]:
-    checkpoints = tuple(map(int, values))
-    if not checkpoints or checkpoints != tuple(sorted(set(checkpoints))):
-        raise ValueError("checkpoints must be non-empty, unique, and increasing")
-    if checkpoints[0] <= 0:
-        raise ValueError("checkpoints must be positive")
-    return checkpoints
-
-
-def training_checkpoints(
-    values: Iterable[int],
-    *,
-    batch_size: int,
-) -> tuple[int, ...]:
-    checkpoints = _checkpoints(values)
-    if any(size % batch_size for size in checkpoints[:-1]):
-        raise ValueError("nonterminal checkpoints must be divisible by batch_size")
-    return checkpoints
 
 
 def validate_checkpoints(values: Sequence[int], *, batch_size: int) -> None:
@@ -185,94 +162,3 @@ def evaluate_on(name: str, batches: BatchFactory, evaluate: Evaluator):
         }
 
     return augment
-
-
-def at_train_sizes(
-    train_sizes: Iterable[int],
-) -> Callable[[Iterable[EventRecord]], Iterator[EventRecord]]:
-    selected = frozenset(train_sizes)
-
-    def transform(events: Iterable[EventRecord]) -> Iterator[EventRecord]:
-        for event in events:
-            if event["train_size"] in selected:
-                yield event
-
-    return transform
-
-
-def _fit_metric_trajectory(
-    task: Task,
-    model: nn.Module,
-    *,
-    lr: float,
-    checkpoints: Iterable[int],
-    selected_checkpoints: Iterable[int] | None,
-    loss: Loss,
-    metric_name: str,
-    batches: BatchFactory,
-    evaluate: Evaluator,
-) -> pd.DataFrame:
-    checkpoints = _checkpoints(checkpoints)
-    selected = (
-        checkpoints
-        if selected_checkpoints is None
-        else tuple(map(int, selected_checkpoints))
-    )
-    if not set(selected) <= set(checkpoints):
-        raise ValueError("metric checkpoints must be drawn from checkpoints")
-
-    events = fts.pipe(
-        train_events(
-            task,
-            model,
-            lr=lr,
-            checkpoints=checkpoints,
-            loss=loss,
-        ),
-        at_train_sizes(selected),
-        fts.augment(evaluate_on(metric_name, batches, evaluate)),
-    )
-    return fts.collect_pd(events)
-
-
-def fit_validation_trajectory(
-    task: Task,
-    model: nn.Module,
-    *,
-    objective: Objective,
-    lr: float,
-    checkpoints: Iterable[int],
-) -> pd.DataFrame:
-    return _fit_metric_trajectory(
-        task,
-        model,
-        lr=lr,
-        checkpoints=checkpoints,
-        selected_checkpoints=None,
-        loss=objective.loss,
-        metric_name="val",
-        batches=task.val_batches,
-        evaluate=objective.validation,
-    )
-
-
-def fit_test_trajectory(
-    task: Task,
-    model: nn.Module,
-    *,
-    objective: Objective,
-    lr: float,
-    checkpoints: Iterable[int],
-    test_checkpoints: Iterable[int],
-) -> pd.DataFrame:
-    return _fit_metric_trajectory(
-        task,
-        model,
-        lr=lr,
-        checkpoints=checkpoints,
-        selected_checkpoints=test_checkpoints,
-        loss=objective.loss,
-        metric_name="test",
-        batches=task.test_batches,
-        evaluate=objective.test,
-    )

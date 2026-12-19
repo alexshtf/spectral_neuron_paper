@@ -127,10 +127,3 @@ def select_rows_at_learning_rates(
         right_on=[*curve_columns, "selected_lr"],
         validate="many_to_one",
     )
-
-
-def same_learning_rates(actual: pd.Series, expected: Sequence[float]) -> bool:
-    values = np.sort(actual.unique())
-    return len(values) == len(expected) and np.allclose(
-        values, expected, rtol=1e-12, atol=0
-    )

@@ -2,7 +2,7 @@ WORKERS ?= 1
 OUT_DIR ?= local-runs
 PROFILE ?= full
 
-# One numerical thread per process; WORKERS controls experiment parallelism.
+# WORKERS controls parallelism. Give each process one numerical thread.
 export OMP_NUM_THREADS ?= 1
 export MKL_NUM_THREADS ?= 1
 
@@ -17,7 +17,9 @@ ifeq ($(PROFILE),full)
 RAINFALL_SPECTRAL ?= local-runs/rainfall_full.csv.zst
 endif
 
-.PHONY: nist rainfall setup notebook test univariate bivariate bivariate-both bivariate-monotone-both higgs-scaling criteo-scaling higgs-robustness
+EXPERIMENTS := univariate bivariate bivariate-monotone-both nist rainfall \
+               higgs-scaling criteo-scaling higgs-robustness
+.PHONY: setup notebook test bivariate-both $(EXPERIMENTS)
 
 # Avoid multiplying worker pools when several targets are requested with -j.
 .NOTPARALLEL:
@@ -33,40 +35,13 @@ test:
 
 bivariate-both: bivariate-monotone-both
 
-univariate bivariate bivariate-monotone-both:
-	mkdir -p "$(OUT_DIR)"
+nist: EXPERIMENT_DATA = $(NIST)
+rainfall: EXPERIMENT_DATA = $(RAINFALL)
+rainfall: EXPERIMENT_ARGS = $(if $(RAINFALL_SPECTRAL),--reuse-spectral "$(RAINFALL_SPECTRAL)")
+higgs-scaling higgs-robustness: EXPERIMENT_DATA = $(HIGGS)
+criteo-scaling: EXPERIMENT_DATA = $(CRITEO)
+
+$(EXPERIMENTS):
 	taskset -c 0-$$(( $(WORKERS) - 1 )) uv run python -m paper.experiments.$(subst -,_,$@) \
-		--profile "$(PROFILE)" --workers "$(WORKERS)" \
-		--out-dir "$(OUT_DIR)"
-
-nist: DATA_FILE = $(NIST)
-rainfall: DATA_FILE = $(RAINFALL)
-rainfall: REUSE = $(if $(RAINFALL_SPECTRAL),--reuse-spectral "$(RAINFALL_SPECTRAL)")
-nist rainfall:
-	mkdir -p "$(OUT_DIR)"
-	taskset -c 0-$$(( $(WORKERS) - 1 )) uv run python -m paper.experiments.$@ \
-		--data "$(DATA_FILE)" --profile "$(PROFILE)" --workers "$(WORKERS)" \
-		--out-dir "$(OUT_DIR)" $(REUSE)
-
-higgs-scaling:
-	@test -n "$(HIGGS)" || { echo "Set HIGGS to the HIGGS CSV path." >&2; exit 1; }
-	mkdir -p "$(OUT_DIR)"
-	taskset -c 0-$$(( $(WORKERS) - 1 )) uv run python -m paper.experiments.higgs_scaling \
-		--data "$(HIGGS)" --profile "$(PROFILE)" --workers "$(WORKERS)" \
-		--out "$(OUT_DIR)/higgs_scaling_$(PROFILE)_repeated_shuffle.csv"
-
-criteo-scaling:
-	@test -n "$(CRITEO)" || { echo "Set CRITEO to the Criteo TSV path." >&2; exit 1; }
-	mkdir -p "$(OUT_DIR)"
-	taskset -c 0-$$(( $(WORKERS) - 1 )) uv run python -m paper.experiments.criteo_scaling \
-		--data "$(CRITEO)" --profile "$(PROFILE)" --workers "$(WORKERS)" \
-		--out "$(OUT_DIR)/criteo_scaling_$(PROFILE)_repeated_shuffle.csv"
-
-higgs-robustness:
-	@test -n "$(HIGGS)" || { echo "Set HIGGS to the HIGGS CSV path." >&2; exit 1; }
-	mkdir -p "$(OUT_DIR)"
-	taskset -c 0-$$(( $(WORKERS) - 1 )) uv run python -m paper.experiments.higgs_robustness \
-		--data "$(HIGGS)" --profile "$(PROFILE)" --workers "$(WORKERS)" \
-		--scaling-results "$(OUT_DIR)/higgs_scaling_$(PROFILE)_repeated_shuffle.csv" \
-		--noise-level 0.5 \
-		--out-dir "$(OUT_DIR)"
+		--profile "$(PROFILE)" --workers "$(WORKERS)" --out-dir "$(OUT_DIR)" \
+		$(if $(EXPERIMENT_DATA),--data "$(EXPERIMENT_DATA)") $(EXPERIMENT_ARGS)

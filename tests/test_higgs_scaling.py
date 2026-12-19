@@ -11,17 +11,14 @@ from paper.experiments.higgs_scaling import (
     Profile,
     SeedGrid,
     _make_mlp,
-    default_raw_path,
-    make_model,
     matched_mlp_width,
     mlp_parameter_count,
     run_profile,
     spectral_parameter_count,
-    trainable_parameter_count,
-    validate_raw,
+    summarize_results,
 )
 from paper.higgs import NUM_FEATURES, HiggsLayout
-from paper.models import SPECTRAL_MODEL, SpectralNeuron
+from paper.models import SpectralNeuron, count_parameters
 
 
 def _write_tiny_higgs(path: Path, rows: int) -> None:
@@ -35,33 +32,12 @@ def _write_tiny_higgs(path: Path, rows: int) -> None:
 def _tiny_profile() -> Profile:
     return Profile(
         train_sizes=(8, 16),
-        capacity_dims=(3,),
+        dims=(3,),
         lrs=(1e-2, 1e-1),
         tuning_seeds=SeedGrid(),
         evaluation_seeds=SeedGrid(data_seeds=range(1, 2), init_seeds=range(1, 2)),
         batch_size=8,
     )
-
-
-@pytest.mark.parametrize(
-    "spec",
-    [
-        HiggsModelSpec("linear"),
-        HiggsModelSpec("spectral", 3),
-        HiggsModelSpec("mlp-1", 3),
-    ],
-)
-def test_model_spec_separates_capacity_from_persisted_dimension(spec):
-    assert spec.result_dim == (spec.capacity_dim or 0)
-
-
-@pytest.mark.parametrize(
-    "variant, capacity_dim",
-    [("linear", 3), ("spectral", None), ("mlp-1", 0)],
-)
-def test_model_spec_rejects_incoherent_capacity(variant, capacity_dim):
-    with pytest.raises(ValueError, match="capacity_dim"):
-        HiggsModelSpec(variant, capacity_dim)
 
 
 @pytest.fixture(scope="module")
@@ -122,26 +98,20 @@ def test_higgs_widths_are_computed_from_parameter_budget(dim, expected):
 def test_parameter_formulas_match_constructed_models():
     for input_dim in (1, 7, NUM_FEATURES):
         for dim in (2, 3, 5):
-            spectral = make_model(HiggsModelSpec("spectral", dim), input_dim)
+            spectral = HiggsModelSpec("spectral", dim).make_model(input_dim)
             assert isinstance(spectral, SpectralNeuron)
             assert spectral.n_monotone == 0
-            assert trainable_parameter_count(
-                spectral
-            ) == spectral_parameter_count(input_dim, dim)
+            assert count_parameters(spectral) == spectral_parameter_count(input_dim, dim)
         for depth in (1, 2, 3):
             for width in (1, 4, 11):
                 mlp = _make_mlp(input_dim, width, depth)
-                assert isinstance(spectral, SpectralNeuron)
-            assert spectral.n_monotone == 0
-            assert trainable_parameter_count(mlp) == mlp_parameter_count(
-                    input_dim, width, depth
-                )
+                assert count_parameters(mlp) == mlp_parameter_count(input_dim, width, depth)
 
 
 def test_make_model_uses_the_dynamically_matched_width():
     spec = HiggsModelSpec("mlp-3", 9)
 
-    model = make_model(spec)
+    model = spec.make_model()
     width = matched_mlp_width(
         NUM_FEATURES,
         3,
@@ -158,9 +128,7 @@ def test_make_model_uses_the_dynamically_matched_width():
         (width, width),
         (width, 1),
     ]
-    assert trainable_parameter_count(model) == mlp_parameter_count(
-        NUM_FEATURES, width, 3
-    )
+    assert count_parameters(model) == mlp_parameter_count(NUM_FEATURES, width, 3)
 
 
 @pytest.mark.parametrize(
@@ -172,7 +140,7 @@ def test_make_model_uses_the_dynamically_matched_width():
     ],
 )
 def test_dense_higgs_models_preserve_batch_dimensions(spec):
-    model = make_model(spec)
+    model = spec.make_model()
 
     assert model(torch.zeros(7, NUM_FEATURES)).shape == (7,)
     assert model(torch.zeros(2, 7, NUM_FEATURES)).shape == (2, 7)
@@ -182,50 +150,15 @@ def test_tiny_profile_runs_all_model_families(complete_raw):
     raw = complete_raw
 
     assert set(raw["model"]) == set(VARIANTS)
-    assert set(raw["protocol"]) == {"repeated_shuffle"}
-    assert set(raw["optimizer"]) == {"adam"}
-    assert set(raw["spectral_model"]) == {SPECTRAL_MODEL}
-    assert set(raw["n_monotone"]) == {0}
     assert set(raw["train_pool_size"]) == {16}
 
 
-def test_default_result_path_does_not_target_legacy_one_pass_results():
-    assert (
-        default_raw_path("full").name
-        == "higgs_scaling_full_repeated_shuffle.csv"
-    )
-    assert (
-        default_raw_path("full", "spectral").name
-        == "higgs_scaling_full_repeated_shuffle_spectral.csv"
-    )
-
-
-def test_validate_raw_accepts_complete_and_variant_sharded_results(complete_raw):
-    validate_raw(complete_raw, _tiny_profile())
-    linear = complete_raw.loc[complete_raw["model"] == "linear"].copy()
-    validate_raw(linear, _tiny_profile(), variant="linear")
-
-
-@pytest.mark.parametrize(
-    ("column", "value"),
-    [
-        ("protocol", "other"),
-        ("optimizer", "sgd"),
-        ("spectral_model", "legacy"),
-        ("n_monotone", 1),
-    ],
-)
-def test_validate_raw_checks_experiment_metadata(complete_raw, column, value):
-    with pytest.raises(ValueError, match=column):
-        validate_raw(complete_raw.assign(**{column: value}), _tiny_profile())
-
-
-def test_validate_raw_checks_capacity_metadata(complete_raw):
-    wrong_capacity = complete_raw.copy()
-    index = wrong_capacity.index[wrong_capacity["model"] == "mlp-1"][0]
-    wrong_capacity.loc[index, "width"] += 1
-    with pytest.raises(ValueError, match="capacity metadata"):
-        validate_raw(wrong_capacity, _tiny_profile())
+def test_variant_summary_matches_the_complete_experiment(complete_raw):
+    summary = summarize_results(complete_raw, _tiny_profile())
+    linear = complete_raw.loc[complete_raw.model == "linear"]
+    shard = summarize_results(linear, _tiny_profile(), variant="linear")
+    expected = summary.loc[summary.model == "linear"].reset_index(drop=True)
+    pd.testing.assert_frame_equal(shard, expected)
 
 
 def test_parallel_profile_matches_serial_results(tmp_path):

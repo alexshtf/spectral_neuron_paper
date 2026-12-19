@@ -2,9 +2,8 @@ import argparse
 from collections.abc import Iterable
 from functools import partial
 from pathlib import Path
-from typing import TextIO
+from typing import TextIO, cast
 
-import fitstream as fts
 import numpy as np
 import pandas as pd
 import torch
@@ -12,24 +11,21 @@ import torch
 from paper.corpus import default_cache_dir
 from paper.experiments.higgs_scaling import (
     PROFILES,
-    RESULT_SCHEMA,
     HiggsModelSpec,
     Profile,
-    RunSettings,
-    default_raw_path as default_scaling_path,
-    make_task_model,
-    validate_raw,
+    prepare_run,
 )
 from paper.experiments.results import DEFAULT_RUNS_DIR, result_path, write_results
 from paper.experiments.runner import experiment_parser, run_many
 from paper.experiments.scaling import (
-    SelectedRun,
-    select_evaluation_runs,
+    Run,
+    select_evaluations,
 )
 from paper.higgs import (
     FEATURE_NAMES,
     NUM_FEATURES,
     OFFICIAL_LAYOUT,
+    HiggsCorpus,
     HiggsLayout,
     prepare_corpus,
 )
@@ -38,7 +34,6 @@ from paper.tasks import Batch
 from paper.training import (
     BINARY_OBJECTIVE,
     evaluating,
-    training_checkpoints,
     train_events,
 )
 from paper.tuning import check_grid
@@ -58,35 +53,24 @@ def _noise_level(value: str | float) -> float:
     return value
 
 
-def _final_checkpoint(profile: Profile) -> int:
-    return training_checkpoints(
-        profile.train_sizes, batch_size=profile.batch_size
-    )[-1]
-
-
 def selected_runs(
     scaling_results: pd.DataFrame,
     profile: Profile,
-) -> tuple[SelectedRun[HiggsModelSpec], ...]:
+) -> tuple[Run[HiggsModelSpec], ...]:
     """Select final-checkpoint spectral runs from a HIGGS scaling result."""
-    if "model" not in scaling_results:
-        raise ValueError("incompatible HIGGS result schema")
-    spectral = scaling_results.loc[scaling_results["model"] == "spectral"].copy()
-    validate_raw(spectral, profile, variant="spectral")
-
-    train_size = _final_checkpoint(profile)
-    tuning = spectral.loc[
-        (spectral["phase"] == "tuning")
-        & (spectral["train_size"] == train_size)
-    ]
-    return select_evaluation_runs(
-        tuning,
-        schema=RESULT_SCHEMA,
-        evaluation_seeds=profile.evaluation_seeds,
-        model_specs={
-            ("spectral", capacity_dim): HiggsModelSpec("spectral", capacity_dim)
-            for capacity_dim in profile.capacity_dims
-        },
+    spectral = scaling_results.loc[scaling_results.model == "spectral"]
+    fits = select_evaluations(spectral, profile, HiggsModelSpec.grid(profile, "spectral"))
+    budget = profile.train_sizes[-1]
+    final = fits.loc[fits.train_size == budget].sort_values(["dim", "data_seed", "init_seed"])
+    return tuple(
+        Run(
+            row.data_seed,
+            HiggsModelSpec("spectral", row.dim),
+            row.selected_lr,
+            row.init_seed,
+            (budget,),
+        )
+        for row in final.itertuples()
     )
 
 
@@ -181,44 +165,37 @@ def deviation_histograms(
 
 
 def run_selected(
-    selected: SelectedRun[HiggsModelSpec],
-    settings: RunSettings,
+    run: Run[HiggsModelSpec],
     *,
+    corpus: HiggsCorpus,
+    batch_size: int,
     noise_level: float = NOISE_LEVEL,
     magnitude_bins: int = MAGNITUDE_BINS,
     ratio_bins: int = RATIO_BINS,
     perturbation_seed: int = PERTURBATION_SEED,
 ) -> pd.DataFrame:
-    config = selected.config
-    task, model = make_task_model(config, settings)
-    if not isinstance(model, SpectralNeuron):
-        raise TypeError("HIGGS robustness requires a spectral model")
-    (train_size,) = selected.test_checkpoints
-    fts.collect(
-        train_events(
-            task,
-            model,
-            lr=config.lr,
-            checkpoints=(train_size,),
-            loss=BINARY_OBJECTIVE.loss,
-        ),
-        include=(),
-    )
-
-    return deviation_histograms(
+    task, model = prepare_run(run, corpus=corpus, batch_size=batch_size)
+    (event,) = train_events(
+        task,
         model,
+        lr=run.lr,
+        checkpoints=run.checkpoints,
+        loss=BINARY_OBJECTIVE.loss,
+    )
+    return deviation_histograms(
+        cast(SpectralNeuron, event["model"]),
         task.test_batches(),
         noise_level=noise_level,
         magnitude_bins=magnitude_bins,
         ratio_bins=ratio_bins,
         perturbation_seed=perturbation_seed,
     ).assign(
-        train_pool_size=settings.corpus.train_stop,
-        train_size=train_size,
-        dim=config.model_spec.result_dim,
-        lr=config.lr,
-        data_seed=config.data_seed,
-        init_seed=config.init_seed,
+        train_pool_size=corpus.train_stop,
+        train_size=event["train_size"],
+        dim=run.model_spec.dim,
+        lr=run.lr,
+        data_seed=run.data_seed,
+        init_seed=run.init_seed,
         perturbation_seed=perturbation_seed,
     )
 
@@ -250,28 +227,16 @@ def run_profile(
         progress_file=progress_file,
     )
     spectral_pool_sizes = set(
-        scaling_results.loc[
-            scaling_results["model"] == "spectral", "train_pool_size"
-        ]
+        scaling_results.loc[scaling_results["model"] == "spectral", "train_pool_size"]
     )
     if spectral_pool_sizes != {corpus.train_stop}:
-        raise ValueError(
-            "scaling results and HIGGS corpus use different training pools"
-        )
+        raise ValueError("scaling results and HIGGS corpus use different training pools")
 
-    train_size = _final_checkpoint(profile)
-    required_passes = (train_size + corpus.train_stop - 1) // corpus.train_stop
-    for data_seed in sorted({run.config.data_seed for run in runs}):
-        corpus.shuffled_epochs(data_seed).prepare(required_passes)
-
-    settings = RunSettings(
-        batch_size=profile.batch_size,
-        corpus=corpus,
-        threads_per_worker=1 if workers > 1 else None,
-    )
+    profile.prepare_orders(corpus, evaluation_only=True)
     run = partial(
         run_selected,
-        settings=settings,
+        corpus=corpus,
+        batch_size=profile.batch_size,
         noise_level=noise_level,
         magnitude_bins=magnitude_bins,
         ratio_bins=ratio_bins,
@@ -316,7 +281,7 @@ def validate_results(
     check_grid(
         results,
         "robustness histogram bins",
-        dim=profile.capacity_dims,
+        dim=profile.dims,
         data_seed=seeds.data_seeds,
         init_seed=seeds.init_seeds,
         feature_index=range(NUM_FEATURES),
@@ -378,10 +343,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> None:
     args = build_arg_parser().parse_args(argv)
     profile = PROFILES[args.profile]
-    scaling_path = args.scaling_results or default_scaling_path(args.profile)
+    scaling_path = args.scaling_results or result_path(
+        "higgs_scaling", args.profile, directory=args.out_dir
+    )
     results = run_profile(
         profile,
-        pd.read_csv(scaling_path),
+        pd.read_parquet(scaling_path),
         raw_path=args.data,
         cache_dir=args.cache_dir or default_cache_dir(args.data),
         chunk_size=args.chunk_size,

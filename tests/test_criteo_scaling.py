@@ -3,25 +3,23 @@ from io import StringIO
 import pandas as pd
 import pytest
 import torch
+from criteo_test_data import write_tiny_criteo
 
+from paper.criteo import NUM_FIELDS
 from paper.experiments.criteo_scaling import (
     CriteoModelSpec,
     Profile,
     SeedGrid,
     build_arg_parser,
-    default_raw_path,
-    make_model,
     run_profile,
-    validate_raw,
+    summarize_results,
 )
-from criteo_test_data import write_tiny_criteo
-from paper.criteo import NUM_FIELDS
-from paper.models import SPECTRAL_MODEL, SparseSpectralNeuron
+from paper.models import SparseSpectralNeuron
 
 
 @pytest.mark.parametrize("variant", ["spectral-bucketed", "spectral-continuous"])
-def test_spectral_variants_use_the_new_model_with_sparse_gradients(variant):
-    model = make_model(CriteoModelSpec(variant, 3), num_features=80)
+def test_spectral_variants_have_sparse_gradients(variant):
+    model = CriteoModelSpec(variant, 3).make_model(num_features=80)
     assert isinstance(model, SparseSpectralNeuron)
     ids = torch.arange(NUM_FIELDS).expand(2, -1)
     values = torch.linspace(-1, 1, NUM_FIELDS).expand(2, -1)
@@ -32,34 +30,13 @@ def test_spectral_variants_use_the_new_model_with_sparse_gradients(variant):
 def _tiny_profile() -> Profile:
     return Profile(
         train_sizes=(16, 32),
-        capacity_dims=(3,),
+        dims=(3,),
         lrs=(1e-3, 1e-2),
         tuning_seeds=SeedGrid(),
         evaluation_seeds=SeedGrid(),
         batch_size=16,
         min_count=2,
     )
-
-
-@pytest.mark.parametrize(
-    "spec",
-    [
-        CriteoModelSpec("linear-bucketed"),
-        CriteoModelSpec("fm", 3),
-        CriteoModelSpec("spectral-continuous", 3),
-    ],
-)
-def test_model_spec_separates_capacity_from_persisted_dimension(spec):
-    assert spec.result_dim == (spec.capacity_dim or 0)
-
-
-@pytest.mark.parametrize(
-    "variant, capacity_dim",
-    [("linear-continuous", 3), ("fm", None), ("spectral-bucketed", 0)],
-)
-def test_model_spec_rejects_incoherent_capacity(variant, capacity_dim):
-    with pytest.raises(ValueError, match="capacity_dim"):
-        CriteoModelSpec(variant, capacity_dim)
 
 
 @pytest.fixture(scope="module")
@@ -82,22 +59,13 @@ def test_cli_accepts_append_mode():
     assert args.write_mode == "append"
 
 
-def test_default_path_is_protocol_specific():
-    assert default_raw_path("full").name == (
-        "criteo_scaling_full_repeated_shuffle.csv"
-    )
-    assert default_raw_path("full", "linear-continuous").name == (
-        "criteo_scaling_full_repeated_shuffle_linear-continuous.csv"
-    )
-
-
 def test_profile_evaluates_only_its_requested_train_sizes(tmp_path):
     raw_path = tmp_path / "train.txt"
     cache_dir = tmp_path / "cache"
     write_tiny_criteo(raw_path)
     profile = Profile(
         train_sizes=(16, 161),
-        capacity_dims=(3,),
+        dims=(3,),
         lrs=(1e-3,),
         tuning_seeds=SeedGrid(),
         evaluation_seeds=SeedGrid(),
@@ -139,12 +107,7 @@ def test_tiny_profile_runs_end_to_end(tmp_path):
         "spectral-bucketed",
         "spectral-continuous",
     }
-    assert set(raw["protocol"]) == {"repeated_shuffle"}
-    assert set(raw["optimizer"]) == {"adam+sparseadam"}
-    assert set(raw["spectral_model"]) == {SPECTRAL_MODEL}
-    assert set(raw["n_monotone"]) == {0}
     assert set(raw["phase"]) == {"tuning", "evaluation"}
-    assert set(raw["preprocessor_sample_size"]) == {8}
     assert set(raw["train_pool_size"]) == {80}
     printed = output.getvalue()
     assert "Encoding bucket train" in printed
@@ -173,28 +136,12 @@ def test_variant_run_uses_only_its_preprocessor(tmp_path):
     assert (preprocessor.parent / "train").is_dir()
 
 
-def test_validate_raw_accepts_complete_and_variant_sharded_results(complete_raw):
-    validate_raw(complete_raw, _tiny_profile())
-    linear = complete_raw.loc[complete_raw["model"] == "linear-bucketed"].copy()
-    validate_raw(linear, _tiny_profile(), variant="linear-bucketed")
-
-
-@pytest.mark.parametrize(
-    ("column", "value", "message"),
-    [
-        ("protocol", "other", "protocol"),
-        ("optimizer", "sgd", "optimizer"),
-        ("spectral_model", "legacy", "spectral_model"),
-        ("n_monotone", 1, "n_monotone"),
-        ("preprocessor_sample_size", 7, "sample size"),
-        ("preprocessor_seed", 1, "seed"),
-    ],
-)
-def test_validate_raw_checks_experiment_metadata(
-    complete_raw, column, value, message
-):
-    with pytest.raises(ValueError, match=message):
-        validate_raw(complete_raw.assign(**{column: value}), _tiny_profile())
+def test_variant_summary_matches_the_complete_experiment(complete_raw):
+    summary = summarize_results(complete_raw, _tiny_profile())
+    linear = complete_raw.loc[complete_raw.model == "linear-bucketed"]
+    shard = summarize_results(linear, _tiny_profile(), variant="linear-bucketed")
+    expected = summary.loc[summary.model == "linear-bucketed"].reset_index(drop=True)
+    pd.testing.assert_frame_equal(shard, expected)
 
 
 def test_parallel_profile_matches_serial_results(tmp_path):

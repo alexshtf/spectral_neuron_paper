@@ -17,15 +17,9 @@ from paper.experiments.higgs_robustness import (
     validate_results,
 )
 from paper.experiments.results import write_results
-from paper.experiments.higgs_scaling import (
-    RESULT_SCHEMA,
-    Profile,
-    SeedGrid,
-    spectral_parameter_count,
-)
+from paper.experiments.scaling import RAW_COLUMNS, Profile, SeedGrid
 from paper.higgs import FEATURE_NAMES, NUM_FEATURES, HiggsLayout
-from paper.models import SPECTRAL_MODEL, SpectralNeuron
-
+from paper.models import SpectralNeuron
 
 TINY_LAYOUT = HiggsLayout(rows=16, train_stop=8, val_stop=12)
 
@@ -33,12 +27,10 @@ TINY_LAYOUT = HiggsLayout(rows=16, train_stop=8, val_stop=12)
 def _profile() -> Profile:
     return Profile(
         train_sizes=(4, 8),
-        capacity_dims=(1, 2),
+        dims=(1, 2),
         lrs=(1e-2, 1e-1),
         tuning_seeds=SeedGrid(init_seeds=range(2)),
-        evaluation_seeds=SeedGrid(
-            data_seeds=range(1, 3), init_seeds=range(2, 4)
-        ),
+        evaluation_seeds=SeedGrid(data_seeds=range(1, 3), init_seeds=range(2, 4)),
         batch_size=4,
     )
 
@@ -51,61 +43,35 @@ def _scaling_results(profile: Profile) -> pd.DataFrame:
         (2, 8): 1e-2,
     }
     rows = []
-    for dim, train_size, lr, (data_seed, init_seed) in product(
-        profile.capacity_dims,
-        profile.train_sizes,
-        profile.lrs,
-        profile.tuning_seeds,
-    ):
-        rows.append(
-            {
-                "protocol": "repeated_shuffle",
-                "spectral_model": SPECTRAL_MODEL,
-                "n_monotone": 0,
-                "optimizer": "adam",
-                "train_pool_size": TINY_LAYOUT.train_stop,
-                "phase": "tuning",
-                "train_size": train_size,
-                "data_seed": data_seed,
-                "model": "spectral",
-                "dim": dim,
-                "width": 0,
-                "num_parameters": spectral_parameter_count(NUM_FEATURES, dim),
-                "lr": lr,
-                "init_seed": init_seed,
-                "val_logloss": (0.1 if lr == selected_lrs[dim, train_size] else 0.3)
-                + init_seed / 100,
-                "test_logloss": np.nan,
-                "test_brier": np.nan,
-            }
+    for dim, size in product(profile.dims, profile.train_sizes):
+        common = dict(
+            model="spectral", train_pool_size=TINY_LAYOUT.train_stop, dim=dim, train_size=size
         )
-    for dim, train_size, (data_seed, init_seed) in product(
-        profile.capacity_dims,
-        profile.train_sizes,
-        profile.evaluation_seeds,
-    ):
-        rows.append(
-            {
-                "protocol": "repeated_shuffle",
-                "spectral_model": SPECTRAL_MODEL,
-                "n_monotone": 0,
-                "optimizer": "adam",
-                "train_pool_size": TINY_LAYOUT.train_stop,
-                "phase": "evaluation",
-                "train_size": train_size,
-                "data_seed": data_seed,
-                "model": "spectral",
-                "dim": dim,
-                "width": 0,
-                "num_parameters": spectral_parameter_count(NUM_FEATURES, dim),
-                "lr": selected_lrs[dim, train_size],
-                "init_seed": init_seed,
-                "val_logloss": np.nan,
-                "test_logloss": 0.5,
-                "test_brier": 0.25,
-            }
-        )
-    return pd.DataFrame(rows).loc[:, RESULT_SCHEMA.raw_columns]
+        best_lr = selected_lrs[dim, size]
+        for lr, (data, init) in product(profile.lrs, profile.tuning_seeds):
+            rows.append(
+                dict(
+                    **common,
+                    phase="tuning",
+                    data_seed=data,
+                    init_seed=init,
+                    lr=lr,
+                    val_logloss=(0.1 if lr == best_lr else 0.3) + init / 100,
+                )
+            )
+        for data, init in profile.evaluation_seeds:
+            rows.append(
+                dict(
+                    **common,
+                    phase="evaluation",
+                    data_seed=data,
+                    init_seed=init,
+                    lr=best_lr,
+                    test_logloss=0.5,
+                    test_brier=0.25,
+                )
+            )
+    return pd.DataFrame(rows)[RAW_COLUMNS]
 
 
 def _write_tiny_higgs(path: Path) -> None:
@@ -119,26 +85,20 @@ def _write_tiny_higgs(path: Path) -> None:
 def test_selected_runs_use_final_validation_lrs_and_evaluation_seed_grid():
     profile = _profile()
     runs = selected_runs(_scaling_results(profile), profile)
-    configs = [run.config for run in runs]
 
-    assert len(configs) == len(profile.capacity_dims) * len(
-        profile.evaluation_seeds
-    )
-    assert {run.test_checkpoints for run in runs} == {(8,)}
-    assert {
-        (config.model_spec.capacity_dim, config.lr) for config in configs
-    } == {(1, 1e-1), (2, 1e-2)}
-    assert {
-        (config.data_seed, config.init_seed) for config in configs
-    } == set(profile.evaluation_seeds)
-    assert all(config.model_spec.variant == "spectral" for config in configs)
+    assert len(runs) == len(profile.dims) * len(profile.evaluation_seeds)
+    assert {run.checkpoints for run in runs} == {(8,)}
+    assert {(run.model_spec.dim, run.lr) for run in runs} == {(1, 1e-1), (2, 1e-2)}
+    assert {(run.data_seed, run.init_seed) for run in runs} == set(profile.evaluation_seeds)
+    assert all(run.model_spec.variant == "spectral" for run in runs)
 
 
-def test_selected_runs_reject_legacy_model_results():
+def test_selected_runs_reject_a_rate_inconsistent_with_tuning():
     profile = _profile()
-    legacy = _scaling_results(profile).drop(columns=["spectral_model", "n_monotone"])
-    with pytest.raises(ValueError, match="schema"):
-        selected_runs(legacy, profile)
+    results = _scaling_results(profile)
+    results.loc[results.phase == "evaluation", "lr"] = 0.1
+    with pytest.raises(ValueError, match="selected learning rate"):
+        selected_runs(results, profile)
 
 
 def test_feature_matrices_use_the_model_embedding():
@@ -336,7 +296,7 @@ def test_tiny_profile_runs_end_to_end_and_validates(tiny_run):
         magnitude_bins=4,
         ratio_bins=5,
     )
-    assert len(results) == (len(profile.capacity_dims) * len(profile.evaluation_seeds) * 28 * 4)
+    assert len(results) == (len(profile.dims) * len(profile.evaluation_seeds) * 28 * 4)
     totals = results.groupby(
         ["dim", "data_seed", "init_seed", "feature_index"]
     )["total_count"].sum()
@@ -370,7 +330,7 @@ def test_result_validation_rejects_missing_bins_and_bad_accounting(tiny_run):
 def test_result_validation_rejects_unequal_test_totals(tiny_run):
     profile, results = tiny_run
     doubled = results.copy()
-    run = doubled.dim == profile.capacity_dims[0]
+    run = doubled.dim == profile.dims[0]
     for column in ("ratio_counts", "zero_bound_count", "above_bound_count", "total_count"):
         doubled.loc[run, column] *= 2
     with pytest.raises(ValueError, match="test-set counts"):
