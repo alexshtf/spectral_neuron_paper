@@ -1,13 +1,14 @@
-"""Figures for the analysis notebooks. Each plot function returns a Matplotlib figure.
+"""Matplotlib figures for the spectral neuron experiments.
 
-The scaling plots take the table from the corresponding summarize_results.
-Lines show medians and shaded bands show the middle half of the seed scores.
-The NIST and rainfall plots instead take individual evaluation fits so
-paired_scores can match models before we compute differences.
+Learning curves show median test scores and interquartile ranges across
+repeated fits. The synthetic, HIGGS and Criteo plots take the summaries
+returned by each experiment's `summarize_results`. Solar power and rainfall
+plots take individual evaluation fits from `select_evaluations` so that
+we can compute paired differences before aggregating across seeds.
 
-For HIGGS sensitivity, pass the per-run histograms to
-plot_higgs_deviation_shell_grid. The target galleries take TargetSpec
-objects and require no training results.
+The target galleries use `TargetSpec` objects. The HIGGS sensitivity plot
+uses the histograms produced by `higgs_robustness`. Each plotting function
+returns a Matplotlib figure.
 """
 
 from .criteo import (

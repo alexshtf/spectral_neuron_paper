@@ -1,4 +1,4 @@
-"""Compare fresh rainfall fits with the same experiment reusing the two spectral models."""
+"""Reusing the spectral fits must reproduce the results of training all three rainfall models."""
 
 from dataclasses import replace
 

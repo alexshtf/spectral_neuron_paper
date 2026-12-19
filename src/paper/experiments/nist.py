@@ -1,4 +1,11 @@
-"""Predict solar power on later dates as the number of training days grows."""
+"""Solar power prediction as a function of the number of training days.
+
+We compare an unconstrained spectral neuron, a monotone spectral neuron
+and a smooth min-max network on the same samples of operating days. The
+last two models constrain power to be nondecreasing in irradiance and
+nonincreasing in module temperature. Test RMSE measures the error on a
+fixed period at the end of the record.
+"""
 
 from functools import partial
 from pathlib import Path
@@ -40,9 +47,11 @@ def run_profile(
     workers: int = 1,
     progress: bool = False,
 ) -> pd.DataFrame:
-    """Share the sorted minute array across workers for the lifetime of the grid.
+    """Return the solar power fits with the start dates of the validation and test periods.
 
-    Record the dates of the two holdouts so we can check which seasons they cover.
+    These dates help identify seasonal differences between the two
+    periods. The workers share a temporary array of measurements sorted
+    by time for the duration of the experiment.
     """
     with TemporaryDirectory() as directory:
         split = prepare_split(data, Path(directory))

@@ -1,4 +1,4 @@
-"""Check rate selection on ties and failed seeds, then recover the corresponding rows."""
+"""Learning rate selection must resolve ties consistently and exclude rates with failed fits."""
 
 import numpy as np
 import pandas as pd

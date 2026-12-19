@@ -1,4 +1,9 @@
-"""Trace a twelve-event HIGGS file from the training statistics to the task batches."""
+"""Tests of the HIGGS split, standardization and minibatch order.
+
+In the twelve-event sample, only the first eight events contribute
+to the feature statistics. The remaining four are split equally
+between validation and testing.
+"""
 
 import pickle
 from compression import zstd
@@ -264,7 +269,7 @@ def _write_csv(path: Path, values: np.ndarray) -> None:
 
 
 def _tiny_data(rows: int = TINY_LAYOUT.rows) -> np.ndarray:
-    """The first feature identifies the row so a permutation or split error is visible."""
+    """Give each row a distinct first feature so we can recover the original row order."""
     row = np.arange(rows, dtype=np.float32)[:, None]
     field = np.arange(NUM_FEATURES, dtype=np.float32)[None, :]
     features = row * 2.0 + field / 10.0

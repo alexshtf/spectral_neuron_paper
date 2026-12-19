@@ -1,4 +1,4 @@
-"""Compare dimensions within a family before comparing families at matched capacities."""
+"""Criteo plots must distinguish the encodings and identify each factorization machine's rank."""
 
 from itertools import product
 

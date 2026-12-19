@@ -1,14 +1,16 @@
-"""Scalar predictors for dense inputs and weighted sparse feature IDs.
+"""Spectral neurons and the predictors used for comparison.
 
-SpectralNeuron and SparseSpectralNeuron return the selected eigenvalue
-of an affine symmetric matrix. Both share the packed coordinates and
-initialization in pencil.py. Dense models can constrain the last inputs
-to have a nondecreasing effect.
+A spectral neuron replaces the scalar coefficients of an affine predictor
+with symmetric matrices and returns one ordered eigenvalue of the result.
+With 1 × 1 matrices we recover an affine predictor.
 
-The dense baselines are a ReLU network and SmoothMinMax. SparseLinear
-and FactorizationMachine use one active ID per field. The helpers in
-parameters.py match model sizes and isolate random initialization so
-the comparisons can reuse seeds.
+For dense inputs, `SpectralNeuron` and the smooth min-max network
+`SmoothMinMax` can impose monotonicity in a subset of features. The HIGGS
+experiments also use multilayer perceptrons constructed by `make_mlp`.
+
+The Criteo models take indices of active features and optional weights.
+`SparseSpectralNeuron`, `SparseLinear` and `FactorizationMachine` share this
+input convention.
 """
 
 from .dense import SmoothMinMax, SpectralNeuron, make_mlp

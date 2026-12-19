@@ -1,4 +1,10 @@
-"""Fit targets monotone in both coordinates with unconstrained and PSD pencils."""
+"""Approximation of surfaces that increase in both coordinates.
+
+We fit two spectral neurons to the same observations. The first allows
+any symmetric coefficient matrices. The second requires both feature
+matrices to be positive semidefinite, so increasing either input cannot
+decrease the prediction.
+"""
 
 from functools import partial
 

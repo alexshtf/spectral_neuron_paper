@@ -1,7 +1,9 @@
-"""Dense scalar predictors with features on the last axis.
+"""Scalar predictions from dense feature vectors.
 
-For two batches of four points, a spectral neuron constructs eight
-matrices and returns eight scalar predictions.
+The last axis of an input tensor contains the features of one example.
+The models preserve all preceding axes. For example, the tensor below
+contains two batches of four points in the plane. The spectral neuron
+constructs a 5 × 5 matrix at each point and returns its middle eigenvalue.
 
 >>> import torch
 >>> from paper.models import SpectralNeuron, make_seeded_model
@@ -20,22 +22,25 @@ from .pencil import SymmetricEmbedding, init_pencil_, resolve_eig_idx, symmetric
 
 
 class SpectralNeuron(nn.Module):
-    """Return one ordered eigenvalue per input of shape (..., num_features).
+    """A scalar predictor defined by one ordered eigenvalue of a symmetric matrix pencil.
 
-    The output preserves all leading dimensions. The last n_monotone
-    features have a nondecreasing effect on the prediction.
+    For n = `num_features` inputs, the model learns symmetric matrices of
+    dimension `dim` and evaluates
 
-    The intercept and free features each learn a packed symmetric matrix.
-    For the last n_monotone features we learn a lower triangle L, including
-    its diagonal, and pack the Gram matrix L L^T. Both representations use
-    d(d+1)/2 parameters per coefficient. Increasing a constrained input
-    adds a positive semidefinite matrix, so every ordered eigenvalue is
-    nondecreasing in that input.
+        A(x) = A₀ + x₁ A₁ + ⋯ + xₙ Aₙ.
 
-    Use coefficient_matrices() to inspect the intercept and feature matrices
-    in either representation. For dim = 1 the model is affine. In larger
-    dimensions init_pencil_ separates the selected eigenvalue at initialization,
-    but eigenvalue crossings during training can make the output nonsmooth.
+    The prediction is the eigenvalue at zero-based index `eig_idx` in
+    ascending order. The default `dim // 2` selects the middle eigenvalue
+    for odd dimensions and the upper median for even dimensions.
+
+    For the last `n_monotone` inputs, we parameterize Aᵢ as Lᵢ Lᵢᵀ with
+    Lᵢ lower triangular. Increasing xᵢ then adds a positive semidefinite
+    matrix to A(x), so every ordered eigenvalue is nondecreasing in xᵢ.
+    The remaining coefficients and A₀ are unrestricted symmetric matrices.
+
+    The initialization separates the selected eigenvalue from the others
+    for |xᵢ| ≤ `init_radius` in every coordinate. Eigenvalue crossings
+    later in training can make the prediction nondifferentiable.
     """
 
     def __init__(
@@ -64,11 +69,16 @@ class SpectralNeuron(nn.Module):
         self.reset_parameters()
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Select the same ordered eigenvalue at every input point."""
+        """Return one prediction per input, preserving the leading dimensions of `x`.
+
+        The final axis must have length `num_features`. In particular, a batch
+        of `n` univariate inputs has shape `(n, 1)` and produces a vector of
+        shape `(n,)`.
+        """
         return torch.linalg.eigvalsh(self.pencil(x))[..., self.eig_idx]
 
     def pencil(self, x: torch.Tensor) -> torch.Tensor:
-        """Evaluate the affine symmetric matrix before selecting an eigenvalue."""
+        """Evaluate A(x), replacing the feature axis of `x` with two axes of length `dim`."""
         if x.shape[-1:] != (self.num_features,):
             raise ValueError(
                 f"expected input shape (..., {self.num_features}); got {tuple(x.shape)}"
@@ -78,18 +88,24 @@ class SpectralNeuron(nn.Module):
     def coefficient_matrices(
         self, *, dtype: torch.dtype | None = None
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return A0 (d, d) and all Ai (n, d, d), promoting before embedding."""
+        """Return A₀ and the stack of feature matrices, of shapes `(d, d)` and `(n, d, d)`.
+
+        Here `d` is the matrix dimension and `n` the number of features. The
+        result includes the products Lᵢ Lᵢᵀ for constrained features. When
+        `dtype` is specified we convert the parameters before forming these
+        products.
+        """
         return (
             self.embedding(self.base_tril.to(dtype=dtype)),
             self.embedding(self._feature_coordinates(dtype)),
         )
 
     def _feature_coordinates(self, dtype: torch.dtype | None = None) -> torch.Tensor:
-        """Pack all coefficients so the whole pencil needs one matrix multiply.
+        """Express all coefficients in the coordinates used by `SymmetricEmbedding`.
 
-        Free coefficients already use symmetric coordinates. The monotone
-        tail holds raw factors, so we form each Gram matrix before packing.
-        Promote the factors first when inspecting the pencil in float64.
+        Only constrained features require conversion from triangular factors
+        to symmetric matrices. Once they share the same representation, we
+        can combine all the coefficients in one matrix multiplication.
         """
         coordinates = self.feature_tril.to(dtype=dtype)
         if self.n_monotone:
@@ -112,11 +128,16 @@ class SpectralNeuron(nn.Module):
 
 
 class SmoothMinMax(nn.Module):
-    """Igel (2024), Eqs. 7–8, with monotonicity in the last n_monotone inputs.
+    """A smooth min-max network with optional monotonicity constraints.
 
-    Each group computes a smooth maximum of affine functions. A smooth
-    minimum combines the groups into one score per example. Both reductions
-    share a learned positive inverse temperature.
+    Following Igel (2024), equations 7 and 8, we take a smooth maximum
+    over `width` affine functions within each group and a smooth minimum
+    over the `groups` resulting values. Both operations share a learned
+    positive inverse temperature.
+
+    Exponentiating the weights of the last `n_monotone` inputs makes each
+    affine function increasing in those inputs. The smooth maximum and
+    minimum preserve this ordering.
     """
 
     def __init__(self, num_features: int, groups: int, width: int, *, n_monotone: int) -> None:
@@ -146,7 +167,10 @@ class SmoothMinMax(nn.Module):
 
 
 def make_mlp(input_dim: int, width: int, depth: int) -> nn.Sequential:
-    """Build a scalar ReLU network, or a linear model when depth is zero."""
+    """Build a scalar ReLU network with `depth` hidden layers of size `width`.
+
+    Setting `depth=0` gives an affine predictor.
+    """
     layers: list[nn.Module] = []
     for _ in range(depth):
         layers.extend((nn.Linear(input_dim, width), nn.ReLU()))

@@ -1,16 +1,25 @@
-"""Measure how closely a spectral neuron can fit a known function.
+"""Synthetic regression with known target functions.
 
-TargetSpec fixes the shape family, complexity, seed and interval. make_target
-returns a NumPy function of one or two inputs. Complexity counts grid points
-per axis, or spline coefficients per axis for the monotone-both family.
+We fit a model to observations of a random curve or surface. Knowing
+the target function lets us measure approximation error throughout its
+domain, even when the training observations are noisy.
 
-make_synthetic_task fixes the validation and test examples. Training and
-validation inputs are uniform draws, with optional Gaussian label noise
-only in training. The test set uses exact function values on an equally
-spaced line or square grid, so a comparison covers the whole domain.
+In this example, `make_target` constructs a monotone piecewise cubic
+interpolant through five increasing values at −4, −2, 0, 2 and 4.
+We evaluate the resulting function `f` at 100 equally spaced points.
 
-SyntheticTask converts inputs of shape (B, input_dim) and B labels to
-tensors. Reusing the training seed pairs the samples across model fits.
+>>> import numpy as np
+>>> from paper.datasets.synthetic import TargetSpec, make_target
+>>> spec = TargetSpec("monotone", complexity=5, seed=42)
+>>> f = make_target(spec)
+>>> x = np.linspace(spec.lower, spec.upper, 100)[:, None]
+>>> f(x).shape
+(100,)
+
+The seed in `TargetSpec` determines the curve. Given `f`, `make_synthetic_task`
+uses separate seeds for the uniform training and validation samples.
+It adds optional Gaussian noise only to the training responses. The test
+set contains exact values of `f` on a regular grid.
 """
 
 from .targets import ArrayTarget, TargetKind, TargetSpec, make_bivariate_target, make_target

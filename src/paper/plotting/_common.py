@@ -1,8 +1,9 @@
-"""Shared HIGGS and Criteo scaling figures.
+"""Shared learning curve plots for HIGGS and Criteo.
 
-plot_models holds parameter budget fixed within each panel. plot_dimensions
-holds model family fixed and overlays capacities. Both expect one summary
-row per model, reference dimension and count of examples processed.
+`plot_models` compares model families at a fixed reference dimension in
+each panel. `plot_dimensions` compares several sizes of the same model
+on a single set of axes. Both use one summary row per model, reference
+dimension and number of examples processed.
 """
 
 from collections.abc import Sequence
@@ -25,7 +26,7 @@ TRAIN_SIZE_LABEL = "training samples processed by optimizer"
 
 @dataclass(frozen=True)
 class CurveStyle:
-    """Keep each curve and its legend entry consistent across panels."""
+    """The label and line properties shared by a curve and its legend entry."""
 
     label: str | int
     color: str | tuple[float, float, float]
@@ -41,7 +42,7 @@ _DIMENSION_MARKERS = ("o", "s", "^", "D", "P", "X", "v", "<", ">", "*")
 
 
 def plot_models(summary, styles, *, metric, title, capacity_title=None) -> Figure:
-    """Compare models within each parameter budget."""
+    """Compare classifiers in a separate panel for each reference matrix dimension."""
     curves, dims = matched_curves(summary, styles)
     grid = _scaling_grid(
         curves,
@@ -60,10 +61,11 @@ def plot_models(summary, styles, *, metric, title, capacity_title=None) -> Figur
 
 
 def matched_curves(summary: pd.DataFrame, styles: dict[str, CurveStyle]):
-    """Repeat every linear baseline across the matched capacity panels.
+    """Replicate the linear baselines across panels of matched models.
 
-    Keep dim=0 on each baseline and use dimension to identify its panel.
-    Each other model must be present at every reference dimension.
+    The baseline rows retain `dim=0`. A separate column, `dimension`,
+    identifies the panel in which to display each row. Every other
+    model must have results at all reference dimensions.
     """
     missing = styles.keys() - set(summary.model)
     if missing:
@@ -84,7 +86,7 @@ def matched_curves(summary: pd.DataFrame, styles: dict[str, CurveStyle]):
 
 
 def plot_dimensions(summary, *, metric, title, xlim, by="dim") -> Figure:
-    """Compare capacities of a single model on one axis."""
+    """Plot the learning curves for several sizes of the same model on a common scale."""
     styles = _dimension_curve_styles(sorted(summary[by].unique()))
     grid = _scaling_grid(summary, metric=metric, by=by, styles=styles)
     return _finish_grid(grid, metric, title, "dimension", xlim=xlim)
@@ -143,7 +145,7 @@ def _draw_summary_curves(
     q75: str,
     **_: object,
 ) -> None:
-    """Draw the median in each facet and show quartiles only with repeated fits."""
+    """Draw median scores and shade the interquartile range where there are repeated fits."""
     ax = plt.gca()
     for style in styles:
         curve = data.loc[data[by] == style.label].sort_values(x)
@@ -161,7 +163,7 @@ def _draw_summary_curves(
 
 
 def _add_legend(grid, styles, by, panels):
-    """Use the spare slot in an odd two-column grid, or put the legend outside."""
+    """Place the legend in the last panel if it is empty, or outside the grid otherwise."""
     labels = [style.label for style in styles]
     legend_data = {style.label: Line2D([], [], **style.line_kwargs) for style in styles}
     if panels > 1 and panels % 2:

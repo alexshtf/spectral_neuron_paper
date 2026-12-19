@@ -1,4 +1,9 @@
-"""Fit general and monotone curves, with and without a monotone model constraint."""
+"""Approximating univariate functions with spectral neurons.
+
+We fit an unconstrained model to each curve. For increasing targets we
+also fit a monotone model to the same sample to measure the effect of
+imposing a known shape constraint.
+"""
 
 from functools import partial
 

@@ -1,13 +1,14 @@
-"""Fit scalar predictors with FitStream using one of two training budgets.
+"""Training and evaluation with FitStream.
 
-For an exact number of examples, train_events yields the live model at
-each requested budget. Compose it with fts.augment(evaluate_on(...)) to
-score a fresh pass over a split before the next update.
+Synthetic regression, HIGGS and Criteo use checkpoints defined by the
+number of examples processed. At each checkpoint `train_events` yields
+a FitStream event containing the model, update count and training time.
+The experiment can evaluate the model before training resumes.
 
-For a fixed set of observations, fit_until_plateau checks validation
-scores after blocks of whole epochs and restores the best model. Both
-paths use the same batch convention and objectives. The experiment
-decides when it is appropriate to evaluate the test set.
+For solar power and rainfall we fix the training sample and choose the
+number of epochs by validation. The function `fit_until_plateau` checks
+the score after blocks of complete epochs and restores the model with
+the lowest finite validation score.
 """
 
 from .batches import Batch, BatchFactory, ResampledTask, SplitTask, TensorTask, TrainingTask

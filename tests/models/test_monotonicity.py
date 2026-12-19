@@ -1,4 +1,9 @@
-"""From the input contract to the order, initialization and gradients of a monotone neuron."""
+"""A spectral neuron can constrain some input coordinates and leave others unrestricted.
+
+We compare its predictions with direct matrix calculations and its
+gradients with finite differences. Separate tests check how imposing the
+constraint affects the initial matrices and their eigenvalues.
+"""
 
 from math import prod
 
@@ -106,7 +111,7 @@ def test_trailing_features_are_monotone_and_preceding_features_have_free_sign(ei
 
 @torch.no_grad()
 def _set_matrices(model, base, features):
-    """Set known coefficients directly so the reference calculation uses ordinary matrices."""
+    """Load known coefficient matrices so we can evaluate the same model directly."""
     coordinates = _pack(features)
     if model.n_monotone:
         factor = torch.linalg.cholesky(features[-model.n_monotone :])
@@ -157,7 +162,11 @@ def test_joint_initialization_preserves_gap_and_breaks_commutation(eig_idx, radi
 
 
 def _assert_monotone_shift(model, base, features, eig_idx, radius, jitter):
-    """Only scalar centers change when the same seeded pencil has a monotone tail."""
+    """Compare constrained and unconstrained models initialized with the same seed.
+
+    For each constrained feature the two initial coefficient matrices
+    should differ by a scalar multiple of the identity.
+    """
     free = _seeded_pencil(eig_idx, radius, n_monotone=0)
     free_base, free_features = free.coefficient_matrices()
     torch.testing.assert_close(base, free_base)

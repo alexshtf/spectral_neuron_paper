@@ -1,19 +1,20 @@
-"""Predict DC power on later days at the NIST ground-mounted solar array.
+"""Predicting DC power at the NIST ground-mounted photovoltaic array.
 
-Run python -m paper.datasets.nist.prepare to build ground.parquet. Each
-row is one valid operating minute. It records local time, ambient and
-module temperatures, wind speed, irradiance and DC power in kW.
+Each row of `ground.parquet` describes one minute of operation. The
+response is mean DC power in kW. The predictors are ambient temperature,
+wind speed, solar irradiance and module temperature.
 
-prepare_split sorts by time and divides whole operating days at the 80%
-and 90% marks. prepare_task takes a prefix of a seeded permutation of the
-training days. This keeps smaller samples nested in larger ones even when
-days have different numbers of observations.
+Holding the other predictors fixed, we expect power to increase with
+irradiance and decrease with module temperature. Negating the module
+temperature lets us impose both constraints by requiring the prediction
+to be nondecreasing in the last two inputs.
 
-The model sees ambient temperature, wind speed, irradiance and negated
-module temperature, standardized on the selected minutes. The sign makes
-an increasing constraint on the last two inputs express higher power in
-brighter sunlight and lower power as modules heat up. Targets are fractions
-of the array's rated power. Multiply RMSE by RATED_DC_KW to report kW.
+The command `python -m paper.datasets.nist.prepare` creates the Parquet
+file. The function `prepare_split` partitions whole days chronologically
+into training, validation and test sets (80%, 10% and 10%). For each fit,
+`prepare_task` standardizes the predictors using the sampled training
+days. We normalize DC power by the array's rated output of 271 kW, so
+multiplying the reported RMSE by `RATED_DC_KW` converts it back to kW.
 """
 
 from pathlib import Path

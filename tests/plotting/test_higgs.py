@@ -1,4 +1,4 @@
-"""Check capacity metadata before drawing one or several HIGGS panels."""
+"""HIGGS plots must report the actual network sizes matched to each spectral neuron."""
 
 from itertools import product
 

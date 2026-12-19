@@ -1,9 +1,12 @@
-"""Predict from active fields without forming a dense vector over the vocabulary.
+"""Predictors for sparse inputs with one active feature per field.
 
-Inputs have shape (..., num_fields). Each ID indexes a row in an
-embedding table shared by all fields. A row stores a packed matrix,
-a scalar or a latent vector depending on the model. Only the selected
-rows receive gradients.
+For example, a Criteo impression selects 39 rows of an embedding table,
+one per field, regardless of the vocabulary size. Only these rows receive
+gradients for that example.
+
+The models take `feature_ids` of shape `(..., num_fields)` and optionally
+`feature_values` of the same shape. Omitted weights default to one. Each
+model returns one scalar per example, preserving all leading dimensions.
 """
 
 import torch
@@ -13,12 +16,17 @@ from .pencil import SymmetricEmbedding, init_pencil_, resolve_eig_idx, symmetric
 
 
 class SparseSpectralNeuron(nn.Module):
-    """An unconstrained spectral neuron over weighted sparse feature IDs.
+    """A spectral neuron with one symmetric coefficient matrix per feature ID.
 
-    Each input contains ``num_fields`` IDs and optional weights. Coefficients
-    are freely symmetric, with sparse lookup gradients. The shared initializer
-    uses ``fan_in=num_fields``, preserving the initial gap for any active IDs
-    (including repeats) whose weights have magnitude at most ``init_radius``.
+    The embedding table stores `num_features` matrices in the coordinates
+    of `SymmetricEmbedding`. We add the weighted sum of the selected
+    matrices to the intercept and choose an eigenvalue using the same
+    `eig_idx` convention as `SpectralNeuron`.
+
+    The sum has `num_fields` terms, even when an ID occurs more than once.
+    Using this count for `fan_in` in `init_pencil_` preserves the initial
+    spectral gap for any choice of IDs with weights of magnitude at most
+    `init_radius`.
     """
 
     def __init__(
@@ -51,7 +59,7 @@ class SparseSpectralNeuron(nn.Module):
     def forward(
         self, feature_ids: torch.Tensor, feature_values: torch.Tensor | None = None
     ) -> torch.Tensor:
-        """Sum the active coefficient rows before expanding to a symmetric matrix."""
+        """Return the selected eigenvalue of each example's weighted matrix sum."""
         _check_sparse_input(feature_ids, feature_values, self.num_fields)
         weighted = _weighted_lookup(self.feature_tril, feature_ids, feature_values)
         pencil = self.embedding(self.base_tril + weighted.sum(dim=-2))
@@ -69,7 +77,7 @@ class SparseSpectralNeuron(nn.Module):
 
 
 class SparseLinear(nn.Module):
-    """A linear logit over weighted sparse features."""
+    """A linear classifier with one coefficient per feature ID and a shared scalar bias."""
 
     def __init__(self, num_features: int, num_fields: int):
         super().__init__()
@@ -89,11 +97,17 @@ class SparseLinear(nn.Module):
 
 
 class FactorizationMachine(SparseLinear):
-    """Add pairwise dot products of the weighted latent vectors to a linear logit.
+    """A linear classifier augmented with pairwise interactions between fields.
 
-    Squaring their sum counts each pair twice. Subtracting the individual
-    squared norms removes the self-interactions without building a matrix
-    of all pairs.
+    Each feature has a scalar coefficient and a vector of length `rank`.
+    Let vᵢ be the vector selected by field i, scaled by its feature weight.
+    Each unordered pair of fields contributes ⟨vᵢ, vⱼ⟩ to the logit.
+    Expanding the squared norm of the sum gives the total interaction as
+
+        ½ (‖Σᵢ vᵢ‖₂² − Σᵢ ‖vᵢ‖₂²).
+
+    This expression takes linear time in the number of fields for fixed
+    `rank` and avoids constructing the matrix of pairwise products.
     """
 
     def __init__(self, num_features: int, num_fields: int, rank: int):
@@ -138,6 +152,6 @@ def _weighted_lookup(
     feature_ids: torch.Tensor,
     feature_values: torch.Tensor | None,
 ) -> torch.Tensor:
-    """Multiply each embedding row by its field weight, defaulting to unit weights."""
+    """Look up the selected rows and multiply each by its weight, if supplied."""
     lookup = table(feature_ids)
     return lookup if feature_values is None else lookup * feature_values.unsqueeze(-1)

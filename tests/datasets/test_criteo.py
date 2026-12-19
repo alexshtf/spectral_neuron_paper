@@ -1,4 +1,8 @@
-"""Follow numeric and categorical fields through both Criteo encodings to a minibatch."""
+"""The Criteo batches must reproduce the features computed from the raw fields.
+
+The tests compare both encodings before and after saving them to disk,
+where each field has its own numbering scheme for feature IDs.
+"""
 
 from compression import zstd
 from pathlib import Path
@@ -216,7 +220,7 @@ def test_criteo_task_gathers_shuffled_training_batches(encoded_variants):
 
 @pytest.fixture
 def encoded_variants(tmp_path):
-    """Fit both encodings to the same impressions and force several chunks per split."""
+    """Fit both encodings to the same impressions and write each set in several chunks."""
     raw_path = tmp_path / "train.txt"
     cache_dir = tmp_path / "cache"
     write_tiny_criteo(raw_path, rows=103)
@@ -238,7 +242,7 @@ def encoded_variants(tmp_path):
 
 
 def _global_ids(local_ids, field_offsets):
-    """Translate the cache’s field-local IDs to indices in one shared embedding table."""
+    """Convert IDs stored separately for each field into indices in the shared embedding table."""
     return np.asarray(local_ids, dtype=np.int32) + np.asarray(field_offsets, dtype=np.int32)
 
 

@@ -1,4 +1,10 @@
-"""Gather sparse minibatches and restore global feature IDs."""
+"""Minibatches of Criteo impressions for sparse classifiers.
+
+Both encodings supply an integer tensor of feature IDs with shape
+`(n, 39)` and a vector of `n` click labels. The hybrid encoding adds
+a weight tensor of shape `(n, 39)`. The bucket encoding has implicit
+unit weights.
+"""
 
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -16,10 +22,10 @@ from .encoding import EncodedData, EncodedSplit, load_encoded
 
 @dataclass(frozen=True)
 class CriteoTask:
-    """Gather shuffled training rows and two sequential slices of the holdout.
+    """The encoded impressions, training order and batch size for one fit.
 
-    The training iterator opens its own memory maps. Validation and test
-    reuse one mapping across all checkpoints of a fit.
+    Validation and test rows occupy consecutive ranges of the same
+    arrays, which remain open across checkpoints.
     """
 
     data: EncodedData
@@ -46,7 +52,7 @@ class CriteoTask:
         split: EncodedSplit,
         rows: slice | np.ndarray,
     ) -> Batch:
-        """Widen IDs before adding offsets so the global index fits in int32."""
+        """Convert each field's IDs to 32-bit indices into the shared embedding table."""
         ids = np.asarray(split.feature_ids[rows], dtype=np.int32)
         ids += self.offsets
         inputs = (torch.from_numpy(ids),)

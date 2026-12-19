@@ -1,4 +1,4 @@
-"""Shared command-line options and ordered execution of experiment grids."""
+"""Command-line options and parallel execution of independent experiment runs."""
 
 import argparse
 from collections.abc import Callable, Iterable, Sized
@@ -22,10 +22,12 @@ def run_many[T, R](
     desc: str | None = None,
     progress_file: TextIO | None = None,
 ) -> list[R]:
-    """Apply a fit or trajectory to each grid point, preserving input order.
+    """Apply `function` to each item and return the results in input order.
 
-    Limit Torch to one thread per worker to avoid competing thread pools.
-    Bound the queue so a lazy grid can be much larger than the worker pool.
+    With `workers=1`, calls run in the current process. Otherwise each
+    worker uses a single PyTorch thread to avoid CPU oversubscription.
+    The bounded submission queue lets the caller generate large grids
+    of settings lazily.
     """
     if workers < 1:
         raise ValueError(f"workers must be positive; got {workers}")
@@ -48,7 +50,11 @@ def run_many[T, R](
 
 
 def experiment_parser(profiles) -> argparse.ArgumentParser:
-    """Accept either an explicit Parquet path or a directory for the default filename."""
+    """Create the argument parser common to all experiments.
+
+    The `--out` option specifies a Parquet file. Alternatively, `--out-dir`
+    chooses the directory and leaves the filename to the experiment.
+    """
     parser = argparse.ArgumentParser()
     parser.add_argument("--profile", choices=profiles, default="sanity")
     parser.add_argument("--workers", type=int, default=1)

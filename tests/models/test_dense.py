@@ -1,4 +1,4 @@
-"""Check parameter matching and the dense building blocks used in model comparisons."""
+"""Tests of model sizing, reproducible initialization and the formulas used by dense predictors."""
 
 from itertools import product
 

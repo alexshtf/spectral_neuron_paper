@@ -1,14 +1,14 @@
-"""Draw training examples in minibatch order and evaluate the target in bulk.
+"""Reproducible training samples for synthetic regression.
 
-For a given seed and batch size, increasing the number of full batches
-should preserve the earlier ones. We draw each batch of inputs and then
-its label noise, even when the noise scale is zero. Drawing all inputs
-first would move the start of the noise sequence whenever the training
-budget changed.
+When we extend a run from ten to twenty minibatches, we want the first
+ten to contain exactly the same inputs and label noise. Drawing all the
+inputs first would change where the noise draws begin in the random
+sequence, even with the same seed.
 
-Once the draws are complete, we evaluate the NumPy target once for the
-whole budget. FitStream then yields the resulting tensors in draw order.
-Validation and test tensors stay fixed across checkpoints.
+We therefore draw each batch of inputs and its noise before starting
+the next batch. With a fixed seed and batch size, this preserves every
+complete minibatch in the shorter run. We sample the noise even at zero
+variance so that changing the noise level also leaves the inputs unchanged.
 """
 
 from collections.abc import Iterator
@@ -38,7 +38,17 @@ def make_synthetic_task(
     train_seed: int,
     noise_std: float = 0.0,
 ) -> SyntheticTask:
-    """Fix a random validation set and an equally spaced test grid, both noiseless."""
+    """Generate a regression task for a univariate or bivariate function.
+
+    We sample training and validation points uniformly between `lower`
+    and `upper` in each coordinate. The callable `target` maps an array
+    of points to one value per row. We add independent Gaussian noise
+    with standard deviation `noise_std` only to the training values.
+
+    The validation sample and the regular test grid remain fixed across
+    checkpoints. For bivariate targets, `test_size` must be a positive
+    perfect square. For example, `test_size=100` gives a 10 × 10 grid.
+    """
     rng = np.random.default_rng(validation_seed)
     validation = rng.uniform(lower, upper, size=(val_size, input_dim))
     test = _test_grid(input_dim, lower, upper, test_size)
@@ -64,7 +74,7 @@ make_bivariate_task = partial(make_synthetic_task, input_dim=2)
 
 
 def _test_grid(input_dim: int, lower: float, upper: float, test_size: int) -> np.ndarray:
-    """Cover both endpoints in one dimension or take the Cartesian square in two."""
+    """Return the points of a regular grid, with one row per point."""
     if input_dim == 1:
         return np.linspace(lower, upper, test_size)[:, None]
     side = isqrt(test_size)
@@ -76,7 +86,7 @@ def _test_grid(input_dim: int, lower: float, upper: float, test_size: int) -> np
 
 @dataclass(frozen=True)
 class SyntheticTask:
-    """Pair a repeatable stream of training examples with fixed evaluation tensors."""
+    """A target function and sampling parameters with fixed validation and test tensors."""
 
     target: ArrayTarget
     input_dim: int
@@ -91,12 +101,21 @@ class SyntheticTask:
     noise_std: float = 0.0
 
     def train_batches(self, max_examples: int) -> Iterator[Batch]:
-        """Sample once for the full budget so the spline needs only one vectorized call."""
+        """Yield `max_examples` observations in batches of at most `batch_size`.
+
+        Each call restarts the random sequence at `train_seed`. To continue
+        training on new observations, keep consuming the same iterator.
+        """
         x, y = self._sample_training_data(max_examples)
         for xb, yb in fts.iter_batches(x, y, batch_size=self.batch_size, shuffle=False):
             yield (xb,), yb
 
     def _sample_training_data(self, max_examples: int) -> tuple[torch.Tensor, torch.Tensor]:
+        """Generate the input and response tensors for one training run.
+
+        Only the random draws depend on minibatch boundaries. We evaluate
+        `target` in a single vectorized call over the full sample.
+        """
         rng = np.random.default_rng(self.train_seed)
         x_np = np.empty((max_examples, self.input_dim))
         noise = np.empty(max_examples)

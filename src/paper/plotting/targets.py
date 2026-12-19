@@ -1,4 +1,9 @@
-"""Inspect noiseless synthetic targets at the specified complexities and seeds."""
+"""The curves and surfaces used to generate synthetic observations.
+
+Each panel shows the true function before any noise is added. The title
+gives the family, complexity and seed needed to reproduce the function
+on the same domain.
+"""
 
 from math import ceil, sqrt
 
@@ -10,7 +15,7 @@ from paper.datasets.synthetic import TargetSpec, make_bivariate_target, make_tar
 
 
 def plot_target_gallery(specs: list[TargetSpec]) -> Figure:
-    """Plot each univariate target on its full interval."""
+    """Plot each curve at 1,000 equally spaced points over its full interval."""
     fig, axes = _gallery_grid(len(specs), cell_width=4, cell_height=3)
 
     for spec, ax in zip(specs, axes):
@@ -23,7 +28,12 @@ def plot_target_gallery(specs: list[TargetSpec]) -> Figure:
 
 
 def plot_bivariate_target_gallery(specs: list[TargetSpec], *, resolution: int = 200) -> Figure:
-    """Draw filled contours on a square grid with a separate color scale per target."""
+    """Draw a filled contour plot of each surface on a square grid.
+
+    `resolution` is the number of points on each axis. Each panel has its
+    own color scale, so the same color can represent different values in
+    different panels.
+    """
     if resolution < 2:
         raise ValueError(f"resolution must be at least 2; got {resolution}")
 

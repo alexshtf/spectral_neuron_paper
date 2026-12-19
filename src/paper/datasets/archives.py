@@ -1,4 +1,9 @@
-"""Download ZIP archives and publish prepared datasets with their citations."""
+"""Local copies of the NIST and Canadian rainfall datasets.
+
+Both sources distribute ZIP archives. We keep the original downloads so
+we can repeat the preprocessing locally, and save the cleaned observations
+as Parquet files alongside a citation for each dataset.
+"""
 
 from collections.abc import Callable
 from pathlib import Path
@@ -12,7 +17,11 @@ from paper.io import atomic_path
 
 
 def download_zip(path: Path, url: Callable[[], str]) -> Path:
-    """Resolve temporary download URLs only on a cache miss."""
+    """Return the path to a local copy of a ZIP archive.
+
+    Some download links expire. We call `url()` only if the file is missing
+    and check the downloaded archive before saving it at `path`.
+    """
     if path.exists():
         return path
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -32,7 +41,7 @@ def download_zip(path: Path, url: Callable[[], str]) -> Path:
 
 
 def write_dataset(data: pd.DataFrame, path: Path, citation: str) -> None:
-    """Publish the cleaned rows beside the citation for the source archive."""
+    """Write the observations to `path` and the citation to `citation.bib` in the same directory."""
     with atomic_path(path) as partial:
         data.to_parquet(partial, compression="zstd", index=False)
     (path.parent / "citation.bib").write_text(citation)

@@ -1,4 +1,8 @@
-"""Test how magnitude bins become shell probabilities before inspecting the figure."""
+"""The HIGGS sensitivity plots give each fitted model equal weight.
+
+Small histograms with known counts let us check the probabilities and
+the placement of each curve in the figure independently.
+"""
 
 from itertools import product
 
@@ -119,7 +123,7 @@ def test_plot_higgs_deviation_shell_grid_uses_disjoint_ranges_and_feature_order(
 
 
 def _higgs_deviation_results(*, noise_levels=(0.5,)) -> pd.DataFrame:
-    """Rotate the counts by dimension so the two displayed curves are distinguishable."""
+    """Shift the counts between bins so each matrix dimension has a distinct curve."""
     features = [(0, "lepton pT"), (1, "lepton η")]
     rows = []
     for noise, (shift, dim), seed, feature, magnitude in product(
@@ -136,7 +140,7 @@ def _higgs_deviation_results(*, noise_levels=(0.5,)) -> pd.DataFrame:
 
 
 def _histogram(counts, *, feature=(0, "lepton pT"), magnitude=0, seed=0):
-    """One magnitude bin for a single feature, with all ratios defined."""
+    """Return the counts for one feature and one range of perturbations, with all ratios defined."""
     index, name = feature
     return dict(
         dim=3,

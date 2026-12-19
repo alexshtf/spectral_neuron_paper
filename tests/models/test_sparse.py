@@ -1,4 +1,8 @@
-"""From sparse inputs to explicit model formulas and gradient updates."""
+"""Tests of sparse prediction and differentiation.
+
+Small inputs let us evaluate the defining sums explicitly and compare
+the resulting predictions and gradients with the sparse implementation.
+"""
 
 import pytest
 import torch

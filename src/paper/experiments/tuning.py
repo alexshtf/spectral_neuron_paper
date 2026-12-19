@@ -1,15 +1,18 @@
-"""Choose learning rates on validation data and audit the saved experiments.
+"""Choosing learning rates from repeated validation runs.
 
-Each curve point (for example, a model at a fixed dimension and training
-budget) gets one rate shared across seeds. We minimize the median
-validation score. A failed seed disqualifies its rate so an unstable
-candidate cannot win by dropping its worst trials. Ties go to the lower
-rate.
+At a fixed model size and training budget, different samples or
+initializations may favor different learning rates. We select a single
+rate by minimizing the median validation score across seeds. Ties go to
+the smaller rate.
 
-Synthetic experiments keep the selected rows from their checkpoint
-histories. Scaling and sample-efficiency experiments retrain at the
-chosen rates. TuningGrid reconstructs that choice from the saved search
-and checks the evaluation rows against it before reporting test scores.
+A nonfinite validation score disqualifies a rate for that comparison.
+Omitting individual failures could favor an unstable rate by excluding
+its worst runs.
+
+For synthetic targets we retain the selected measurements. The scaling
+and sample efficiency studies retrain at the selected rates. In those
+studies `TuningGrid.select_evaluations` reconstructs the selection from
+the saved tuning runs before reporting test scores.
 """
 
 import warnings
@@ -23,7 +26,11 @@ import pandas as pd
 
 @dataclass(frozen=True)
 class SeedGrid:
-    """All combinations of a data order or subset and a model initialization."""
+    """The Cartesian product of data seeds and model initialization seeds.
+
+    A data seed determines the training order in HIGGS and Criteo or the
+    sample of days or stations in the solar power and rainfall studies.
+    """
 
     data_seeds: range = range(1)
     init_seeds: range = range(1)
@@ -37,7 +44,11 @@ class SeedGrid:
 
 @dataclass(frozen=True)
 class TuningGrid:
-    """Seed grids for searching all rates and retraining at the chosen rate."""
+    """The settings for learning rate selection and evaluation.
+
+    We try all candidate rates with `tuning_seeds`, then retrain at the
+    selected rates with `evaluation_seeds`.
+    """
 
     train_sizes: tuple[int, ...]
     dims: tuple[int, ...]
@@ -53,10 +64,11 @@ class TuningGrid:
         size_column: str,
         validation_metric: str,
     ) -> pd.DataFrame:
-        """Return the evaluation rows with the winning validation score and rate.
+        """Return evaluation fits with the selected rate and its median validation score.
 
-        Check completeness before merging. A missing tuning run could otherwise
-        change the winning rate or silently drop a point from the comparison.
+        A missing tuning run could change the selection. We check both phases
+        for missing or duplicate fits before recomputing the selected rates
+        and comparing them with those used for evaluation.
         """
         tuning = raw.loc[raw.phase == "tuning"]
         fits = raw.loc[raw.phase == "evaluation"]
@@ -75,7 +87,7 @@ class TuningGrid:
         return fits
 
     def _check_fits(self, tuning, fits, models, size_column):
-        """Check the full tuning grid and exactly one evaluation rate per seed."""
+        """Check for all candidate rates per seed pair in tuning and exactly one in evaluation."""
         # Each baseline occurs once, while the other models can vary with dimension.
         for rows, seeds, phase in (
             (tuning, self.tuning_seeds, "tuning"),
@@ -93,7 +105,7 @@ class TuningGrid:
 
 
 def _check_test_metrics(tuning: pd.DataFrame, fits: pd.DataFrame, validation_metric: str) -> None:
-    """Only retrained models may report test scores."""
+    """Check that only evaluation fits have test scores and that those scores are finite."""
     metrics = fits.filter(regex="^test_").columns
     if validation_metric.replace("val_", "test_") not in metrics:
         raise ValueError("missing test metric")
@@ -103,7 +115,7 @@ def _check_test_metrics(tuning: pd.DataFrame, fits: pd.DataFrame, validation_met
 
 
 def check_grid(rows: pd.DataFrame, name: str, **axes) -> None:
-    """Require one row for each point of a Cartesian product, in any order."""
+    """Check that each combination of the supplied settings occurs exactly once in `rows`."""
     expected = pd.MultiIndex.from_product(list(axes.values()), names=list(axes))
     actual = pd.MultiIndex.from_frame(rows.loc[:, list(axes)])
     if not actual.sort_values().equals(expected.sort_values()):
@@ -116,10 +128,13 @@ def select_learning_rates(
     curve_columns: Sequence[str],
     validation_metric: str,
 ) -> pd.DataFrame:
-    """Return the winning rate and median score for each group in curve_columns.
+    """Return the rate with the lowest median validation score in each group.
 
-    A rate is eligible only if every validation score is finite. Raise
-    ValueError if a curve point has no eligible rate.
+    The columns in `curve_columns` identify the groups. The result reports
+    `selected_lr` and its median score, for example `median_val_rmse`.
+    Ties go to the smaller rate. Any nonfinite score disqualifies that
+    rate within the group. If no eligible rate remains, the function
+    raises `ValueError`.
     """
     if tuning.empty:
         raise ValueError("tuning results must not be empty")
@@ -155,7 +170,7 @@ def select_rows_at_learning_rates(
     *,
     curve_columns: Sequence[str],
 ) -> pd.DataFrame:
-    """Keep every seed at the selected rate for its curve point."""
+    """Return all runs at each selected rate with the corresponding validation summary."""
     return rows.merge(
         learning_rates,
         left_on=[*curve_columns, "lr"],

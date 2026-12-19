@@ -1,4 +1,8 @@
-"""From one station-year comparison to a station split and a raw IDF archive."""
+"""Rainfall measurements must stay associated with the correct station and year.
+
+We split the data by station and compare predictions at different
+durations only within a single year at one station.
+"""
 
 from io import BytesIO
 from zipfile import ZipFile
@@ -85,7 +89,12 @@ def test_prepare_rainfall(tmp_path):
 
 
 def _write_station_archive(tmp_path):
-    """Include duplicate metadata, two missing depths and a warning after the table."""
+    """Write a station report with two missing measurements and a warning after the table.
+
+    The station index lists the same location twice with different
+    record lengths. Joining it to the report should preserve the number
+    of observations.
+    """
     index = BytesIO()
     with ZipFile(index, "w") as archive:
         archive.writestr(

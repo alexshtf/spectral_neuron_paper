@@ -1,4 +1,8 @@
-"""Standardized dense minibatches from the HIGGS corpus."""
+"""Minibatches of standardized HIGGS events.
+
+Each batch contains features of shape `(n, 28)` and labels of shape `(n,)`.
+We standardize one batch at a time to avoid duplicating the raw arrays.
+"""
 
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -15,7 +19,7 @@ from .corpus import HiggsCorpus
 
 @dataclass(frozen=True)
 class HiggsTask:
-    """Stream normalized training batches and make repeatable passes over both holdouts."""
+    """A HIGGS task with shuffled training events and validation and test events in file order."""
 
     corpus: HiggsCorpus
     data_seed: int
@@ -34,7 +38,11 @@ class HiggsTask:
         return self._batches(batch_slices(self.corpus.val_stop, self.corpus.rows, self.batch_size))
 
     def _batches(self, indices) -> Iterator[Batch]:
-        """Normalize a private copy because sequential slices share the raw memory map."""
+        """Return the standardized features and binary labels of the selected rows.
+
+        A slice can share storage with the memory map, so we copy the
+        features before standardizing them in place.
+        """
         features, labels = self.arrays
         mean, scale = self.normalization
         for rows in indices:

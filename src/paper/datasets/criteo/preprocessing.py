@@ -1,9 +1,14 @@
-"""Fit Criteo feature mappings on a reproducible sample of training rows.
+"""Bucket and hybrid encodings of Criteo features.
 
-fit_preprocessors learns both encodings from the same sample, scanning
-one field at a time. Preprocessor.encode then maps the 39 fields to
-disjoint ranges in one embedding table. Only the treatment of the first
-13 fields differs between the bucket and hybrid models.
+Consider two impressions that differ only in the value of one integer
+field, 100 versus 101. Both values fall in logarithmic bucket 23, so a
+model using the bucket encoding gives the same prediction for both.
+The hybrid encoding assigns them the same feature ID but different
+weights, allowing the model to distinguish them.
+
+Both encodings use the same categorical vocabularies, one per field.
+We estimate the vocabularies and numeric transformations from the same
+sample of training impressions.
 """
 
 import pickle
@@ -42,10 +47,13 @@ def fit_preprocessors(
     progress: bool = False,
     progress_file: TextIO | None = None,
 ) -> dict[PreprocessingKind, Path]:
-    """Return one parameter file per requested encoding, fitting only missing ones.
+    """Fit the requested encodings and return the path to each set of parameters.
 
-    The cache key includes the sample size, seed and frequency cutoff. A
-    single-variant run therefore uses the same vocabulary as the full grid.
+    We sample `sample_size` training impressions without replacement.
+    A category must occur at least `min_count` times in that sample to
+    receive its own ID. The cache key includes the encoding, sample size,
+    `sample_seed` and frequency cutoff, so later runs can reuse either
+    encoding independently.
     """
     sample = f"sample{sample_size}_seed{sample_seed}_min{min_count}"
     paths: dict[PreprocessingKind, Path] = {
@@ -75,7 +83,7 @@ def fit_preprocessors(
 
 
 def _sample_training_rows(pool_size: int, sample_size: int, seed: int) -> np.ndarray:
-    """Read the sample in file order to keep memory-mapped access local."""
+    """Draw a random sample and sort its indices so we can read the rows in file order."""
     rng = np.random.default_rng(seed)
     rows = rng.choice(pool_size, size=sample_size, replace=False, shuffle=False)
     rows.sort()
@@ -89,7 +97,7 @@ def _fit_categorical_vocabularies(
     min_count: int,
     report: Progress,
 ) -> tuple[np.ndarray, ...]:
-    """Keep sorted, nonmissing hashes seen at least min_count times in each field."""
+    """Return the sorted hashes that meet the frequency cutoff in each field."""
     field_indices = report.fields(
         f"Fitting categorical vocabulary on {len(rows):,} rows", NUM_CATEGORICAL_FIELDS
     )
@@ -108,7 +116,7 @@ def _fit_numeric_preprocessors(
     *,
     report: Progress,
 ) -> dict[PreprocessingKind, Preprocessor]:
-    """Share the sampled numeric columns across the requested encoding rules."""
+    """Read each sampled column once and fit all requested transformations to it."""
     bucket_fields, hybrid_fields = [], []
     field_indices = report.fields(
         f"Fitting numeric preprocessing on {len(rows):,} rows", NUM_NUMERIC_FIELDS
@@ -148,7 +156,12 @@ def _bucket_statistics(values: np.ndarray) -> tuple[int, int]:
 
 
 def _hybrid_statistics(values: np.ndarray) -> tuple[np.ndarray, float, float]:
-    """Separate discrete negatives from the log-scale distribution of positive values."""
+    """Return the distinct negative integers and the statistics of the positive values.
+
+    We estimate the mean and standard deviation of `log(1 + x)` over the
+    positive observations. We use a scale of one for zero variance and
+    a mean of zero and scale of one if there are no positive observations.
+    """
     negative_values = np.unique(values[(values < 0) & (values != MISSING_NUMERIC)])
     logged = np.log1p(values[values > 0].astype(np.float64))
     positive_mean = float(logged.mean()) if len(logged) else 0.0
@@ -157,7 +170,7 @@ def _hybrid_statistics(values: np.ndarray) -> tuple[np.ndarray, float, float]:
 
 
 def load_preprocessor(path: Path) -> Preprocessor:
-    """Reconstruct the encoding rule and its fitted arrays for a worker."""
+    """Reconstruct a fitted preprocessor from the file written by `fit_preprocessors`."""
     with zstd.open(path, "rb") as file:
         kind, parameters = pickle.load(file)
     cls = {"bucket": BucketPreprocessor, "hybrid": HybridPreprocessor}[kind]
@@ -165,7 +178,7 @@ def load_preprocessor(path: Path) -> Preprocessor:
 
 
 def _save_preprocessor(preprocessor: Preprocessor, path: Path) -> None:
-    """Cache the fitted arrays and encoding kind independently of Python module paths."""
+    """Save the encoding name and fitted parameters without storing a reference to the class."""
     path.parent.mkdir(exist_ok=True)
     with exclusive_lock(path.with_name(f".{path.name}.lock")):
         if path.exists():
@@ -177,18 +190,25 @@ def _save_preprocessor(preprocessor: Preprocessor, path: Path) -> None:
 
 
 class Preprocessor(ABC):
-    """Assign a block of embedding IDs to every field.
+    """A mapping from raw field values to indices in a shared embedding table.
 
-    Both encodings use local categorical IDs 0 for missing, 1 for unknown
-    and 2 onward for the sorted vocabulary. A field's offset is the total
-    size of all preceding blocks.
+    Each field occupies a distinct range of rows. Within a categorical
+    field, ID 0 represents a missing value and ID 1 represents a rare or
+    unseen category. The sorted vocabulary starts at ID 2. Adding the
+    field's offset converts these IDs to embedding indices.
     """
 
     kind: ClassVar[PreprocessingKind]
     categorical_vocabularies: tuple[np.ndarray, ...]
 
     def encode(self, numerics: np.ndarray, categoricals: np.ndarray) -> FeatureArrays:
-        """Return global IDs and optional weights of shape (..., 39)."""
+        """Return embedding indices and optional weights for a batch of impressions.
+
+        For inputs of shapes `(..., 13)` and `(..., 26)`, the indices have
+        shape `(..., 39)`, with the numeric fields first. The second result is
+        an array of weights of the same shape for the hybrid encoding and
+        `None` for the bucket encoding.
+        """
         ids = np.empty((*numerics.shape[:-1], NUM_FIELDS), dtype=np.int32)
         offsets = self.field_offsets
         weights = self.encode_numeric(
@@ -204,7 +224,7 @@ class Preprocessor(ABC):
 
     @abstractmethod
     def encode_numeric(self, values, ids, offsets) -> np.ndarray | None:
-        """Fill the numeric slice of the ID array and return weights for all fields, if needed."""
+        """Fill `ids` and return the weights for all fields, or `None` for unit weights."""
 
     @property
     def num_features(self) -> int:
@@ -227,10 +247,12 @@ class Preprocessor(ABC):
 
 @dataclass(frozen=True)
 class BucketPreprocessor(Preprocessor):
-    """Treat each numeric bucket as a category with unit weight.
+    """A categorical representation of numeric fields.
 
-    Local IDs 0 and 1 cover missing values and buckets outside the fitted
-    range. Consecutive buckets in that range get consecutive IDs from 2.
+    Within each field we allocate one ID per integer bucket between the
+    smallest and largest buckets observed in the training sample. IDs
+    start at 2, with 0 reserved for missing values and 1 for buckets
+    outside that range. All weights are one.
     """
 
     numeric_minimums: np.ndarray
@@ -252,9 +274,10 @@ class BucketPreprocessor(Preprocessor):
 
 
 def _bucket_numeric(values: np.ndarray) -> np.ndarray:
-    """Keep integers up to 2 and compress larger values to floor(log(x)²) + 2.
+    """Keep integers up to 2 and map larger values to `floor(log(x)²) + 2`.
 
-    The caller distinguishes missing entries from a genuine zero bucket.
+    The logarithm is natural. The caller uses the raw values to distinguish
+    missing entries from zeros.
     """
     values = np.asarray(values)
     if np.issubdtype(values.dtype, np.integer):
@@ -273,11 +296,15 @@ def _bucket_numeric(values: np.ndarray) -> np.ndarray:
 
 @dataclass(frozen=True)
 class HybridPreprocessor(Preprocessor):
-    """Give each positive value in a field the same ID and a varying weight.
+    """A continuous representation of positive values and a discrete one for all others.
 
-    Local IDs start with missing, zero and unseen negative values. Each
-    known negative gets its own ID. The final ID represents all positives,
-    weighted by the standardized log1p of the value. Other weights are one.
+    Within each numeric field, all positive values share a feature ID.
+    The weight is `log(1 + x)` standardized over the positive values of
+    that field in the training sample. All other weights are one.
+
+    The first three IDs represent missing values, zero and unseen negative
+    values. Each negative integer in the training sample has its own ID.
+    The last ID is shared by the positive values.
     """
 
     categorical_vocabularies: tuple[np.ndarray, ...]
@@ -312,7 +339,7 @@ def _lookup_vocabulary(
     values: np.ndarray,
     vocabulary: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Return insertion indices and a mask distinguishing exact hits from gaps."""
+    """Return insertion indices and a mask that marks exact matches in the vocabulary."""
     positions = np.searchsorted(vocabulary, values)
     in_bounds = positions < len(vocabulary)
     known = np.zeros(values.shape, dtype=bool)

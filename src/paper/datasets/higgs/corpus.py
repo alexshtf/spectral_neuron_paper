@@ -1,4 +1,9 @@
-"""Parse HIGGS and compute feature statistics on the training pool."""
+"""Preparing HIGGS in a single pass through the CSV file.
+
+We write the raw measurements and labels to separate binary arrays and
+accumulate the training statistics in chunks. This keeps memory usage
+independent of the number of events in the file.
+"""
 
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -54,7 +59,7 @@ FEATURE_NAMES = (
 
 @dataclass(frozen=True)
 class HiggsLayout:
-    """Exclusive row boundaries for the training and validation prefixes."""
+    """The number of events in the file and the rows where validation and testing begin."""
 
     rows: int
     train_stop: int
@@ -82,7 +87,12 @@ def prepare_corpus(
     progress: bool = False,
     progress_file: TextIO | None = None,
 ) -> HiggsCorpus:
-    """Open the cache or build it from the CSV, checking the requested split."""
+    """Open the cached HIGGS dataset or build it from `raw_path` on the first call.
+
+    The stored feature statistics depend on the training set. A mismatch
+    between `layout` and the cached row count or split boundaries raises
+    `ValueError`.
+    """
     report = Progress(progress, progress_file)
     cache_dir.mkdir(parents=True, exist_ok=True)
     if (cache_dir / METADATA_FILE).exists():
@@ -101,7 +111,11 @@ def _write_arrays(
     chunk_size: int,
     report: Progress,
 ) -> None:
-    """Keep every row on disk but fit the normalization on just the training prefix."""
+    """Write the raw arrays and estimate the training statistics.
+
+    If a chunk straddles the training and validation sets, only its
+    training rows contribute to the estimates.
+    """
     rows = 0
     moments = _TrainingMoments()
     with (
@@ -132,7 +146,7 @@ def _write_arrays(
 def _split_chunk(
     chunk: pd.DataFrame, rows_read: int, layout: HiggsLayout
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Check the source schema before separating dense features and binary labels."""
+    """Check the column count and values, then return the features and labels separately."""
     if chunk.shape[1] != NUM_FEATURES + 1:
         raise ValueError(f"expected {NUM_FEATURES + 1} columns; got {chunk.shape[1]}")
     if rows_read + len(chunk) > layout.rows:
@@ -147,7 +161,12 @@ def _split_chunk(
 
 
 class _TrainingMoments:
-    """Merge per-chunk means and sums of squared deviations in float64."""
+    """Running means and sums of squared deviations for the 28 features.
+
+    Each chunk is centered at its own mean. When combining chunks we
+    add the between-group sum of squares to the within-group sums, using
+    double precision throughout.
+    """
 
     def __init__(self):
         self.count = 0
@@ -177,7 +196,7 @@ class _TrainingMoments:
 
 @dataclass(frozen=True)
 class HiggsCorpus(Corpus):
-    """Share the cache path and training statistics across worker processes."""
+    """A reference to the cached arrays and the statistics needed to standardize them."""
 
     cache_dir: Path
     layout: HiggsLayout
@@ -191,7 +210,7 @@ class HiggsCorpus(Corpus):
         *,
         layout: HiggsLayout | None = None,
     ) -> HiggsCorpus:
-        """Read only metadata here. The task opens the large arrays on first use."""
+        """Read the metadata without opening the feature and label arrays."""
         cache_dir = Path(cache_dir)
         metadata = read_metadata(cache_dir)
         cached_layout = HiggsLayout(**metadata["layout"])

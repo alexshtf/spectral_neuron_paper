@@ -1,4 +1,4 @@
-"""Check that all three NIST models see the same minutes at each training budget."""
+"""The NIST models must use equal numbers of observations for the same sample of days."""
 
 import numpy as np
 import pytest

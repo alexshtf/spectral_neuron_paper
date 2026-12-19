@@ -1,19 +1,23 @@
-"""Run the paper's experiments and turn their raw measurements into curves.
+"""Experimental protocols and model selection for the spectral neuron studies.
 
-Start in the dataset's experiment module. Its profiles specify the grid of fits
-and run_profile returns a table that can be saved with write_results. The unit
-of a row and the point at which we choose a learning rate depend on the study.
+Each study defines profiles specifying the models, sample sizes, learning
+rates and random seeds to compare. Its `run_profile` function returns
+a table of measurements. The interpretation of a row depends on the
+protocol.
 
-* synthetic records each checkpoint. At each budget we select a checkpoint
-  per run and then a learning rate across seeds, both by validation RMSE.
-* scaling tunes on HIGGS or Criteo and retrains at the selected rates. A row
-  measures one budget along a trajectory. higgs_robustness replays the final
-  spectral fits to measure sensitivity to individual features.
-* sample_efficiency fits each number of NIST days or rainfall stations
-  separately. One row describes a fit after validation-based early stopping.
+* In `synthetic`, each row is a checkpoint. For each training budget
+  we select a checkpoint within each run, then a learning rate across
+  runs, using validation RMSE for both decisions.
+* In `scaling`, each row reports HIGGS or Criteo performance after a
+  given number of examples. We select learning rates on validation
+  data and retrain at those rates for testing.
+* In `sample_efficiency`, each row describes a fit on a subset of days or
+  stations. Validation determines both the stopping epoch and the
+  learning rate.
 
-The plotting modules consume summaries or checked evaluation rows. Test scores
-are reserved for reporting in all three studies.
+All three protocols reserve test scores for reporting. The separate
+`higgs_robustness` study reproduces selected HIGGS fits to measure the
+sensitivity of the logit to each feature.
 """
 
 from .results import DEFAULT_RUNS_DIR, PROJECT_ROOT, result_path, summarize_quantiles, write_results

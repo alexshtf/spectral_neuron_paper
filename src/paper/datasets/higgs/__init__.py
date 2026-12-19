@@ -1,19 +1,16 @@
-"""Classify simulated particle collisions as signal or background.
+"""Distinguishing signal from background in simulated particle collisions.
 
-Each row of the headerless HIGGS CSV begins with the binary label, followed
-by 21 measured features and seven derived masses in FEATURE_NAMES order.
-The default split keeps the first ten million events for training, the
-next 500,000 for validation and the final 500,000 for testing.
+Each row of the headerless HIGGS CSV file contains a binary label and
+28 features. The first 21 describe the particles and missing energy in
+one collision. The remaining seven are masses derived from those
+measurements. `FEATURE_NAMES` lists the features in file order.
 
-prepare_corpus writes the raw values to memory maps and computes means
-and population standard deviations over the training prefix in one pass.
-HiggsTask applies those statistics when gathering a batch of B events.
-A constant feature uses scale one. The model sees a (B, 28) tensor and
-the loss sees B labels.
-
-Training follows cached permutations, so different models can see the
-same stream even when a budget spans several passes. Both holdouts keep
-file order.
+By default we use the first ten million events for training, the next
+500,000 for validation and the final 500,000 for testing. During the
+initial read, `prepare_corpus` computes feature means and population
+standard deviations from the training events alone. A constant feature
+gets a scale of one. `HiggsTask` applies the same standardization to all
+three sets as it reads each batch.
 """
 
 from .corpus import (

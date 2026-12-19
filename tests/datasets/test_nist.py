@@ -1,4 +1,4 @@
-"""Check the day split on clean observations, then exercise the archive filters."""
+"""The solar power tests cover whole-day sampling, feature scaling and sensor quality filters."""
 
 from zipfile import ZipFile
 

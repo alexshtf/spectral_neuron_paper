@@ -1,8 +1,11 @@
-"""Test RMSE against training budget for one synthetic target family.
+"""Test RMSE as a function of the training budget for synthetic regression.
 
-Separate panels show different training noise levels. Inside a panel,
-rows vary target complexity and columns vary spectral dimension. Each
-curve summarizes the checkpoints selected by validation at each budget.
+The horizontal axis gives the maximum number of examples allowed.
+Validation can select an earlier checkpoint within that budget. The
+test error always refers to the noiseless target on a regular grid.
+
+Each panel corresponds to a training noise level. Rows vary the target
+complexity and columns vary the spectral dimension.
 """
 
 import matplotlib.pyplot as plt
@@ -19,13 +22,17 @@ SYNTHETIC_TRAIN_SIZE_LABEL = "training-sample budget"
 
 
 def plot_general_scaling(summary: pd.DataFrame) -> Figure:
-    """Show approximation error for targets without shape constraints."""
+    """Plot the test errors for targets in the `"general"` family."""
     _check_target_kind(summary, "general")
     return _plot_scaling(summary)
 
 
 def plot_monotone_scaling(summary: pd.DataFrame) -> Figure:
-    """Overlay the unconstrained and monotone models on the same target family."""
+    """Compare constrained and unconstrained fits to the same monotone targets.
+
+    The summary must contain both models and a single target family,
+    either `"monotone"` or `"monotone-both"`.
+    """
     _check_target_kind(summary, "monotone", "monotone-both")
     if set(summary.model) != CURVE_STYLES.keys():
         raise ValueError("monotone scaling expects unconstrained and monotone models")

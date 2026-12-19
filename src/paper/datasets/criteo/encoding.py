@@ -1,8 +1,10 @@
-"""Store Criteo features once per fitted transform for reuse across models.
+"""Storage of encoded Criteo impressions.
 
-IDs are local to each field on disk. For example, the first known
-category in two different fields has local ID 2 in each. The task adds
-the field offsets when loading a batch to give them distinct embeddings.
+We number feature IDs separately within each field so they fit in 16 bits.
+For example, two categorical fields can each use ID 2 for their first
+known category. When reading a batch, `CriteoTask` adds the offset of
+each field to recover the distinct indices into the shared embedding
+table.
 """
 
 import tempfile
@@ -30,10 +32,11 @@ def prepare_encoded_data(
     progress: bool = False,
     progress_file: TextIO | None = None,
 ) -> EncodedData:
-    """Cache training and holdout arrays in bounded chunks.
+    """Encode the corpus in chunks and return the locations of the saved arrays.
 
-    Validation and test rows are contiguous in the source. One holdout
-    directory serves both, with validation_rows marking the boundary.
+    Validation and test rows are consecutive in the source file. We store
+    them together and record the number of validation rows so that the
+    task can read either set independently.
     """
     if chunk_size <= 0:
         raise ValueError(f"chunk_size must be positive; got {chunk_size}")
@@ -57,7 +60,11 @@ def prepare_encoded_data(
 
 @dataclass(frozen=True)
 class EncodedData:
-    """Locations and offsets needed by a worker, including where validation ends."""
+    """The encoded files and their layout for one choice of preprocessing.
+
+    `num_features` is the total number of rows in the embedding table.
+    For field `i`, `field_offsets[i]` gives the first row assigned to it.
+    """
 
     num_features: int
     field_offsets: tuple[int, ...]
@@ -68,7 +75,7 @@ class EncodedData:
 
 @dataclass(frozen=True)
 class _SplitEncoder:
-    """Apply a single fitted transform to disjoint ranges of the raw corpus."""
+    """An encoder that applies a fitted preprocessor to a contiguous range of impressions."""
 
     corpus: CriteoCorpus
     preprocessor: Preprocessor
@@ -76,7 +83,7 @@ class _SplitEncoder:
     report: Progress
 
     def prepare(self, path: Path, rows: range) -> Path:
-        """Publish the split directory only after all of its arrays are complete."""
+        """Return the directory containing the encoded rows, reusing it if it already exists."""
         description = f"Encoding {self.preprocessor.kind} {path.name}"
         with exclusive_lock(path.with_name(f".{path.name}.lock")):
             if path.exists():
@@ -110,7 +117,11 @@ class _SplitEncoder:
                 output.flush()
 
     def _allocate(self, path: Path, row_count: int):
-        """Bucketed features have unit weight, so only hybrid data needs a weight file."""
+        """Allocate the arrays for one set of impressions.
+
+        Only the hybrid encoding needs a file for feature weights. In the
+        bucket encoding all weights are one.
+        """
         shape = (row_count, NUM_FIELDS)
         ids = np.lib.format.open_memmap(
             path / "feature_ids.npy", mode="w+", dtype=FEATURE_ID_DTYPE, shape=shape
@@ -127,7 +138,7 @@ class _SplitEncoder:
 
 
 def load_encoded(path: Path) -> EncodedSplit:
-    """Open the arrays copy-on-write so tensor views cannot alter the cache."""
+    """Open the arrays in copy-on-write mode so tensor operations leave the files intact."""
     values_path = path / "feature_values.npy"
     return EncodedSplit(
         feature_ids=np.load(path / "feature_ids.npy", mmap_mode="c", allow_pickle=False),
@@ -141,7 +152,7 @@ def load_encoded(path: Path) -> EncodedSplit:
 
 
 class EncodedSplit(NamedTuple):
-    """One row of IDs and optional weights per impression, plus its click label."""
+    """An array of IDs, optional feature weights and a click label for each impression."""
 
     feature_ids: np.ndarray
     feature_values: np.ndarray | None

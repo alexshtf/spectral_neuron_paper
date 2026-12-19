@@ -1,9 +1,14 @@
-"""Compare sparse classifiers on a shared stream of Criteo impressions.
+"""Comparing sparse classifiers and numeric feature encodings on Criteo.
 
-Bucketed variants represent integers by IDs. Continuous variants weight the
-numeric fields using the hybrid encoding. The factorization machine uses
-buckets and a rank chosen to match a spectral neuron's parameter budget.
-All variants with the same data seed see the same impressions in order.
+We fit a linear model and a spectral neuron with each of two encodings.
+The bucket encoding discretizes large integers. The hybrid encoding
+assigns continuous weights to positive integers. The representation of
+categorical fields is the same in both cases.
+
+For the bucket encoding we also fit a factorization machine. We choose
+its rank so that the number of parameters per feature matches that of
+the spectral neuron. All models with the same data seed see the same
+sequence of impressions.
 """
 
 from dataclasses import dataclass
@@ -38,7 +43,11 @@ from paper.models import (
 
 @dataclass(frozen=True)
 class Profile(scaling.Profile):
-    """Choose a fixed sample of the training pool for learning the feature encodings."""
+    """Training settings and sampling parameters for Criteo preprocessing.
+
+    By default we fit both encodings to 10% of the training impressions
+    and retain categories with at least `min_count` occurrences.
+    """
 
     preprocessor_fraction: float = 0.1
     preprocessor_seed: int = 0
@@ -61,7 +70,12 @@ def run_profile(
     progress: bool = False,
     progress_file: TextIO | None = None,
 ) -> pd.DataFrame:
-    """Fit each requested encoding once, then share encoded splits across workers."""
+    """Train and evaluate the requested classifiers on the same Criteo data.
+
+    We fit each encoding once and share the encoded arrays among workers.
+    With `variant` set, we prepare only the encoding that the requested
+    classifier uses. The result has a row for each checkpoint in each run.
+    """
     specs = CriteoModelSpec.grid(profile, variant)
     corpus = prepare_corpus(
         raw_path,
@@ -109,7 +123,7 @@ def prepare_run(
     orders: dict[int, ShuffledEpochs],
     batch_size: int,
 ) -> tuple[CriteoTask, nn.Module]:
-    """Pair the variant's feature encoding with its model and seeded row order."""
+    """Return the task with the requested encoding and a classifier sized for its vocabulary."""
     data = encoded[run.model_spec.preprocessing]
     task = CriteoTask(data, orders[run.data_seed], batch_size)
     model = make_seeded_model(run.model_spec.make_model, data.num_features, seed=run.init_seed)
@@ -119,13 +133,18 @@ def prepare_run(
 def summarize_results(
     raw: pd.DataFrame, profile: Profile, variant: str | None = None
 ) -> pd.DataFrame:
-    """Aggregate test scores for a single variant or the entire grid."""
+    """Return the median and quartiles of the test scores for one variant or the full comparison."""
     specs = CriteoModelSpec.grid(profile, variant)
     return scaling.summarize_results(raw, profile, specs)
 
 
 class CriteoModelSpec(scaling.ModelSpec):
-    """A model family determines both the input encoding and the classifier."""
+    """A choice of classifier, feature encoding and reference matrix dimension.
+
+    Variants ending in `-continuous` use the hybrid encoding. Those ending
+    in `-bucketed` and the factorization machine (`fm`) use the bucket
+    encoding.
+    """
 
     baselines = ("linear-bucketed", "linear-continuous")
     scaled = ("fm", "spectral-bucketed", "spectral-continuous")

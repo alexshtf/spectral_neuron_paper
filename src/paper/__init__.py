@@ -1,7 +1,11 @@
-"""Experiments for the spectral neuron paper.
+"""Experiments with spectral neurons.
 
-Start with paper.experiments and choose a study. Each dataset package
-describes its observations, splits and transformations. A task supplies
-batches to paper.training, which fits predictors from paper.models.
-The notebooks use paper.plotting to compare the resulting fits.
+A spectral neuron predicts an ordered eigenvalue of a symmetric matrix
+whose entries are affine functions of the input. We study how prediction
+error varies with matrix dimension and training sample size, how to impose
+monotonicity in selected features and how tightly spectral norms bound the
+sensitivity of a fitted model.
+
+The studies in `paper.experiments` produce the tables used by the analysis
+notebooks. The corresponding figure functions are in `paper.plotting`.
 """

@@ -1,4 +1,9 @@
-"""Scale NIST and rainfall inputs using only the current training subset."""
+"""Feature standardization for solar power and rainfall.
+
+Each subset of training days or stations has its own `Standardizer`.
+We use it unchanged on the validation and test sets so that no held-out
+observation contributes to the estimated means or standard deviations.
+"""
 
 from dataclasses import dataclass
 
@@ -7,10 +12,10 @@ import numpy as np
 
 @dataclass(frozen=True)
 class Standardizer:
-    """Column means and population standard deviations shared by all three splits.
+    """Column means and population standard deviations estimated on the training set.
 
-    Each sample size and data seed selects a new training subset. Fit once
-    on those observations and reuse the same transform for both holdouts.
+    For a constant feature we use a scale of one, so the transformation
+    only centers that feature.
     """
 
     mean: np.ndarray

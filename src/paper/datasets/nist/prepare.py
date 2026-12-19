@@ -1,4 +1,4 @@
-"""Download and prepare one-minute observations from the NIST ground PV array."""
+"""Prepare one-minute measurements from the NIST ground-mounted photovoltaic array."""
 
 import argparse
 import json
@@ -52,7 +52,10 @@ COLUMNS = [
 
 
 def prepare(directory: Path) -> None:
-    """Merge yearly archives into a single time-ordered series of distinct operating minutes."""
+    """Combine the yearly archives into one chronological table in `ground.parquet`.
+
+    The cleaned observations must have distinct timestamps across all years.
+    """
     output = directory / DEFAULT_DATA.name
     years = []
     for year, file_id in tqdm(ARCHIVES.items(), unit="year"):
@@ -67,7 +70,7 @@ def prepare(directory: Path) -> None:
 
 
 def prepare_year(path: Path) -> pd.DataFrame:
-    """Read the daily CSVs for one year together so the same filters apply to every day."""
+    """Read the daily CSV files in a yearly archive and return the usable observations."""
     with ZipFile(path) as archive:
         days = (
             pd.read_csv(archive.open(name), usecols=COLUMNS)
@@ -79,11 +82,15 @@ def prepare_year(path: Path) -> pd.DataFrame:
 
 
 def clean_minutes(raw: pd.DataFrame) -> pd.DataFrame:
-    """Keep generating minutes with valid weather and a reliable module temperature.
+    """Select usable observations and estimate module temperature from the backsheet probes.
 
-    Status 5 means the inverter is operating. Exclude faults, low light
-    and invalid wind readings. The median of at least five plausible
-    backsheet probes limits the influence of a faulty sensor.
+    We require positive DC power, an operating inverter (status 5) with
+    no reported fault, irradiance of at least 20 W/m² and a valid,
+    nonnegative wind speed.
+
+    Of the nine backsheet probes, at least five must report temperatures
+    between −40 and 100 °C. We take the median of the readings in this
+    range. Probe 10 measures the inverter temperature and is excluded.
     """
     operating = (
         (raw["InvOpStatus_Avg"] == 5)
@@ -114,7 +121,7 @@ def clean_minutes(raw: pd.DataFrame) -> pd.DataFrame:
 
 
 def download_url(file_id: int) -> str:
-    """Obtain a fresh Box download link for one archive when its local copy is missing."""
+    """Request a temporary download URL for one yearly archive from the NIST portal."""
     endpoint = "wss://pvdata.nist.gov/socket.io/?EIO=4&transport=websocket"
     with closing(websocket.create_connection(endpoint, timeout=60)) as socket:
         socket.recv()  # Engine.IO open

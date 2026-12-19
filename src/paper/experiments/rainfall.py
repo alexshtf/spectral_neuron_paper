@@ -1,4 +1,10 @@
-"""Predict rainfall exceedances at unseen stations as the training network grows."""
+"""Rainfall prediction as a function of the number of training stations.
+
+We compare an unconstrained spectral neuron, a monotone spectral neuron
+and a smooth min-max network on a fixed set of unseen stations. In
+addition to log loss and the Brier score, we measure violations of
+monotonicity in duration and rainfall threshold.
+"""
 
 from functools import partial
 from pathlib import Path
@@ -46,10 +52,11 @@ def run_profile(
     workers: int = 1,
     progress: bool = False,
 ) -> pd.DataFrame:
-    """Use one station split for every size and model.
+    """Fit the requested models on a common partition of the stations.
 
-    A previous spectral run can supply the two spectral arms. Check its
-    subsets before running only the smooth min-max comparison.
+    If `reuse_spectral` specifies saved results for the spectral neurons,
+    we fit only the smooth min-max network. The returned table includes
+    the tuning and evaluation fits for all three models.
     """
     stations = pd.read_parquet(data, columns=["station_id"]).station_id
     split = StationSplit.from_ids(stations.unique().tolist(), SPLIT_SEED)
@@ -79,7 +86,12 @@ def run_profile(
 def load_spectral_results(
     path: Path, profile: Profile, split: StationSplit, station_rows: pd.Series
 ) -> pd.DataFrame:
-    """Check the saved two-arm run before spending time fitting SMM."""
+    """Validate the saved spectral fits against the current experiment.
+
+    We check the station split seed, the grid of fits and the selected
+    learning rates. We also reconstruct each training sample to verify
+    its observation count.
+    """
     saved = pd.read_csv(path, float_precision="round_trip").rename(
         columns={"spectral_model": "model"}
     )

@@ -1,8 +1,10 @@
-"""Held-out scores and paired comparisons for the station and day experiments.
+"""Paired comparisons on samples of operating days or weather stations.
 
-Use select_evaluations to obtain one row per evaluated fit. For differences,
-subtract columns of paired_scores first. Taking the median afterwards keeps
-the same training subset and initialization on both sides of the comparison.
+To isolate the effect of the model, we compare fits with the same data
+and initialization seeds. The notebooks compute a difference in RMSE
+for solar power and a relative change in log loss for rainfall. We take
+the median of these changes across pairs, preserving the pairing even
+when the difficulty of the training samples varies.
 """
 
 import matplotlib.pyplot as plt
@@ -18,7 +20,14 @@ ARMS = (
 
 
 def paired_scores(fits: pd.DataFrame, size: str, metric: str) -> pd.DataFrame:
-    """Align all three models on size, dimension, data seed and initialization seed."""
+    """Align the scores of the three models for each sample and pair of seeds.
+
+    Each row corresponds to a matrix dimension, a sample size and a pair
+    of data and initialization seeds. The columns `Unconstrained`,
+    `Triangular Gram` and `SMM` contain the values of `metric`. Use
+    `size="train_days"` for solar power and `size="train_stations"` for
+    rainfall.
+    """
     index = ["dim", size, "data_seed", "init_seed"]
     names = {arm: label for arm, _, _, label in ARMS}
     paired = fits.pivot(index=index, columns="model", values=metric)
@@ -26,7 +35,12 @@ def paired_scores(fits: pd.DataFrame, size: str, metric: str) -> pd.DataFrame:
 
 
 def plot_scores(fits: pd.DataFrame, size: str, metrics: dict[str, str], title: str) -> Figure:
-    """Show the median and interquartile range for each metric across evaluation fits."""
+    """Plot the median and interquartile range of each score across evaluation fits.
+
+    `metrics` maps the column names in `fits` to labels for the vertical
+    axes. Each score occupies one row of panels and each reference
+    matrix dimension occupies one column.
+    """
     fig, axes, dims = _panels(fits, size, title, len(metrics))
     for row, (metric, label) in enumerate(metrics.items()):
         axes[row, 0].set_ylabel(label)
@@ -46,7 +60,12 @@ def plot_differences(
     *,
     duration_violations: bool = False,
 ) -> Figure:
-    """Plot one row per paired difference and optionally a rainfall violation summary."""
+    """Summarize each column of `differences` by its median and interquartile range.
+
+    The columns must retain the index returned by `paired_scores`.
+    For rainfall, `duration_violations=True` adds the fraction of fits
+    with at least one violation of monotonicity in duration.
+    """
     rows = len(differences.columns) + int(duration_violations)
     fig, axes, dims = _panels(fits, size, title, rows)
     for row, (label, change) in enumerate(differences.items()):
@@ -63,7 +82,7 @@ def plot_differences(
 
 
 def _plot_duration_violations(axes, fits, size, dims):
-    """Plot the fraction of rainfall fits with at least one duration violation."""
+    """Plot the fraction of fits in which any predicted probability falls as duration increases."""
     axes[0].set_ylabel("Fits with a duration violation")
     axes[0].yaxis.set_major_formatter(PercentFormatter(1, 0))
     for col, dim in enumerate(dims):

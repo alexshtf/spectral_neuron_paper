@@ -1,4 +1,4 @@
-"""Build the expected stream in memory and compare it with the cached permutations."""
+"""Cached permutations must give the same batches as a sequence of shuffles in memory."""
 
 from pathlib import Path
 

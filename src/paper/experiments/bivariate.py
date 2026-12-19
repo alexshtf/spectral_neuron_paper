@@ -1,4 +1,10 @@
-"""Fit general surfaces and compare constraints for targets monotone in the last input."""
+"""Approximation of surfaces with a shape constraint on one coordinate.
+
+For the monotone targets, increasing the second input cannot decrease the
+target value. The first input may have either effect. We fit models with
+and without this constraint to the same observations. The experiment also
+includes general surfaces, for which we fit only the unconstrained model.
+"""
 
 from functools import partial
 

@@ -1,4 +1,8 @@
-"""Check the matched model capacities before running the complete HIGGS comparison."""
+"""The HIGGS comparison matches each network to a spectral neuron by parameter count.
+
+We check the match against the instantiated models and compare summaries
+from individual runs with those from the complete experiment.
+"""
 
 from pathlib import Path
 

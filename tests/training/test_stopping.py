@@ -1,4 +1,8 @@
-"""Check the epochs between validation scores before testing early stopping."""
+"""Validation checks occur after whole epochs, and the lowest finite score determines the model.
+
+A small improvement may change which model is restored without changing
+when training stops.
+"""
 
 from dataclasses import replace
 
@@ -24,7 +28,7 @@ def test_checkpoints_cover_whole_epochs_without_consuming_extra_batches():
 
 
 def _train_epochs(data):
-    """Record every forward pass, including the partial batch at the end of each epoch."""
+    """Record the inputs to each forward pass, including the final short batch of each epoch."""
     seen = []
     model = torch.nn.Sequential(torch.nn.Linear(4, 1), torch.nn.Flatten(start_dim=0))
     model.register_forward_pre_hook(lambda _, args: seen.append(args[0]))

@@ -1,4 +1,10 @@
-"""Nested training days and chronological holdouts for the NIST ground array."""
+"""Chronological evaluation of solar power predictions.
+
+Measurements a minute apart often describe nearly identical conditions.
+We therefore keep whole operating days together, drawing nested training
+samples from the earliest 80% of days. All models use the same later
+dates for validation and testing.
+"""
 
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -19,10 +25,11 @@ RATED_DC_KW = 271.0
 
 
 def prepare_split(path: Path, directory: Path) -> DaySplit:
-    """Index whole calendar days in chronological order for all fits.
+    """Index the operating days and write the time-ordered measurements to `minutes.npy`.
 
-    The saved array has four model inputs followed by normalized DC power.
-    Only sign and unit conversions are shared across training budgets.
+    We negate module temperature and normalize DC power once for all
+    workers. Feature standardization depends on the training sample, so
+    `prepare_task` performs it separately for each fit.
     """
     data = pd.read_parquet(path).sort_values("timestamp")
     days = data.timestamp.dt.normalize()
@@ -56,9 +63,12 @@ def prepare_task(
     batch_size: int,
     evaluation: bool,
 ) -> tuple[TensorTask, PowerHoldout, PowerHoldout | None]:
-    """Fit the input scaling on the selected days and apply it to future minutes.
+    """Prepare the training task, validation set and optional test set for one fit.
 
-    Tuning receives a validation set. Only evaluation fits build the test tensors.
+    The training sample includes every usable minute on the selected
+    days. We use its feature means and standard deviations to standardize
+    all three sets. During tuning (`evaluation=False`) the third result
+    is `None`.
     """
     minutes = np.load(split.path, mmap_mode="r")
     offsets = split.train_offsets
@@ -73,17 +83,17 @@ def prepare_task(
 
 
 def _tensors(rows: np.ndarray, scaler: Standardizer) -> tuple[torch.Tensor, torch.Tensor]:
-    """Scale the weather inputs. The final column already holds power in rated units."""
+    """Standardize the four inputs and preserve the power values in the last column."""
     features = scaler.transform(rows[:, :-1])
     return torch.tensor(features, dtype=torch.float32), torch.tensor(rows[:, -1])
 
 
 @dataclass(frozen=True)
 class DaySplit:
-    """Locate variable-length days in the shared minute array.
+    """Row offsets for variable-length operating days and the two evaluation periods.
 
-    Day i occupies train_offsets[i] through train_offsets[i + 1] exclusive.
-    The last offset therefore marks the first validation minute.
+    Training day `i` occupies the slice `train_offsets[i]:train_offsets[i + 1]`
+    of the minute array. The last offset marks the start of validation.
     """
 
     path: Path
@@ -93,7 +103,7 @@ class DaySplit:
     first_test_date: date
 
     def training_days(self, count: int, seed: int) -> np.ndarray:
-        """Keep the same permutation as the requested number of days increases."""
+        """Return the first `count` training days in the permutation determined by `seed`."""
         if not 1 <= count <= self.pool_size:
             raise ValueError(f"Requested {count} days from {self.pool_size}")
         return np.random.default_rng(seed).permutation(self.pool_size)[:count]
@@ -105,13 +115,13 @@ class DaySplit:
 
 @dataclass
 class PowerHoldout:
-    """Evaluate all minutes in a later period, weighting each observation equally."""
+    """A validation or test period in which every operating minute has equal weight."""
 
     features: torch.Tensor
     targets: torch.Tensor
 
     def evaluate(self, model: nn.Module) -> dict[str, float]:
-        """Report RMSE as a fraction of the array's rated DC power."""
+        """Return the RMSE as a fraction of the array's rated DC power."""
         return {"test_rmse": evaluate_regression(model, self.batches())["rmse"]}
 
     def batches(self) -> Iterator[Batch]:

@@ -1,4 +1,14 @@
-"""Station holdouts and exceedance queries for annual rainfall maxima."""
+"""Sampling training stations and rainfall thresholds.
+
+We reserve entire stations for validation and testing to measure how
+well the model generalizes to new locations. All years and durations
+from a given station belong to the same set.
+
+Each annual maximum provides a binary label for any threshold. Training
+resamples the threshold on every visit to an observation. Validation and
+testing use the same 17 thresholds at every observation so that we can
+compare models and check monotonicity at fixed inputs.
+"""
 
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -31,10 +41,12 @@ def prepare_task(
     batch_size: int,
     evaluation: bool,
 ) -> tuple[RainfallTask, QueryGrid, QueryGrid | None]:
-    """Select stations first, then standardize all splits using the selected training rows.
+    """Return the training task, validation grid and optional test grid for one fit.
 
-    Tuning reads only the requested training stations and the validation
-    stations. Test observations first enter the evaluation fits.
+    We standardize the three location coordinates, elevation, year and
+    log duration using the selected training observations. The threshold
+    uses the moments of its sampling distribution. With `evaluation=False`
+    we skip the test observations and return `None` as the third element.
     """
     train_ids = split.training_ids(stations, seed)
     ids = [*train_ids, *split.validation]
@@ -56,7 +68,7 @@ def prepare_task(
 
 
 def _read_stations(path: Path, ids: list[str]) -> pd.DataFrame:
-    """Keep adjacent durations together for the within-station monotonicity check."""
+    """Sort observations by station, year and duration so we can compare successive durations."""
     return pd.read_parquet(
         path,
         columns=["station_id", *FEATURES, "rainfall_mm"],
@@ -79,7 +91,7 @@ def _features(rows: pd.DataFrame, scaler: Standardizer) -> torch.Tensor:
 
 @dataclass(frozen=True)
 class StationSplit:
-    """Keep all durations and years from a station in the same split."""
+    """A partition of station IDs into the training pool, validation set and test set."""
 
     pool: tuple[str, ...]
     validation: tuple[str, ...]
@@ -87,7 +99,7 @@ class StationSplit:
 
     @classmethod
     def from_ids(cls, ids: list[str], seed: int) -> StationSplit:
-        """Set aside validation and test stations before varying the training budget."""
+        """Reserve about 15% of stations for validation and another 15% for testing."""
         stations = np.random.default_rng(seed).permutation(sorted(set(ids))).tolist()
         holdout = round(0.15 * len(stations))
         if not holdout:
@@ -99,7 +111,10 @@ class StationSplit:
         )
 
     def training_ids(self, count: int, seed: int) -> list[str]:
-        """Reuse a prefix of the same permutation for every budget at a given seed."""
+        """Sample `count` stations without replacement from the training pool.
+
+        For a fixed `seed`, the samples are nested as `count` increases.
+        """
         if not 1 <= count <= len(self.pool):
             raise ValueError(f"Requested {count} training stations from {len(self.pool)}")
         return np.random.default_rng(seed).permutation(self.pool)[:count].tolist()
@@ -107,7 +122,7 @@ class StationSplit:
 
 @dataclass
 class RainfallTask:
-    """Pair an observed depth with a new random threshold on each pass through the data."""
+    """Annual maxima with thresholds sampled log-uniformly from 1 to 256 mm."""
 
     features: torch.Tensor
     depth: torch.Tensor
@@ -115,7 +130,12 @@ class RainfallTask:
     batch_size: int
 
     def train_batches(self, max_examples: int) -> Iterator[Batch]:
-        """Shuffle observations and label each threshold query by depth >= threshold."""
+        """Yield shuffled observations with a freshly sampled threshold for each one.
+
+        We compare the depth and threshold in millimeters to form the label
+        `depth >= threshold`. Only the model input uses the standardized
+        negative log threshold.
+        """
         rng = torch.Generator().manual_seed(self.seed)
         remaining = max_examples
         while remaining:
@@ -134,10 +154,12 @@ class RainfallTask:
 
 @dataclass
 class QueryGrid:
-    """Evaluate all thresholds for each observation in a fixed order.
+    """A common grid of rainfall thresholds for validation or testing.
 
-    Features have axes (observation, threshold, input). Only adjacent rows
-    from the same station and year can be compared along the duration axis.
+    The axes of `features` index observations, thresholds and model inputs.
+    For each observation we compare probabilities at adjacent thresholds.
+    For each threshold we compare successive available durations, using
+    `same_station_year` to restrict comparisons to the same station and year.
     """
 
     features: torch.Tensor
@@ -146,7 +168,11 @@ class QueryGrid:
 
     @classmethod
     def from_frame(cls, frame: pd.DataFrame, x: torch.Tensor) -> QueryGrid:
-        """Expand each standardized row over the common physical threshold grid."""
+        """Pair each row of `x` with every threshold in `GRID_MM`.
+
+        The rows of `x` must align with `frame`, sorted by station, year and
+        increasing duration.
+        """
         depth = torch.tensor(frame.rainfall_mm.to_numpy(), dtype=torch.float64)
         thresholds = torch.from_numpy(GRID_MM)
         labels = (depth[:, None] >= thresholds).float()
@@ -158,7 +184,7 @@ class QueryGrid:
         return cls(inputs, labels, torch.tensor(same))
 
     def evaluate(self, model: nn.Module) -> dict[str, float]:
-        """Restore the grid after inference to measure test losses and monotonicity."""
+        """Return log loss, the Brier score and measures of departures from monotonicity."""
         with evaluating(model):
             logits = torch.cat([model(x) for (x,), _ in self.batches()]).view_as(self.labels)
         probabilities = logits.sigmoid()
@@ -171,7 +197,14 @@ class QueryGrid:
         return metrics | self._violation_metrics(probabilities)
 
     def _violation_metrics(self, probabilities: torch.Tensor) -> dict[str, float]:
-        """Orient both differences so a positive change violates the constraint."""
+        """Measure how often and by how much adjacent probabilities violate monotonicity.
+
+        We count decreases with duration and increases with threshold that
+        exceed `1e-6`. For each direction we report the fraction of violating
+        pairs and the mean absolute change among those pairs. The mean is
+        zero if there are no violations. The fraction is `NaN` if there are
+        no eligible pairs.
+        """
         metrics = {}
         wrong_way = {
             "duration": -probabilities.diff(dim=0)[self.same_station_year],
@@ -189,7 +222,7 @@ class QueryGrid:
         return metrics
 
     def batches(self) -> Iterator[Batch]:
-        """Flatten observations and thresholds in row order for inference."""
+        """Yield the grid in row order, varying the threshold fastest."""
         for x, y in fts.iter_batches(
             self.features.flatten(0, 1),
             self.labels.flatten(),
@@ -200,5 +233,10 @@ class QueryGrid:
 
 
 def threshold_feature(log_mm: torch.Tensor) -> torch.Tensor:
-    """Standardize -log(h) using the exact moments of the sampling distribution."""
+    """Standardize the negative log threshold using the sampling distribution.
+
+    `log_mm` is the natural logarithm of the threshold in millimeters.
+    Its uniform distribution during training gives the exact mean and
+    variance used for all three sets.
+    """
     return ((LOG_MIN + LOG_MAX) / 2 - log_mm) * (sqrt(12) / (LOG_MAX - LOG_MIN))

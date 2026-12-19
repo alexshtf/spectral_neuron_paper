@@ -1,4 +1,9 @@
-"""HIGGS scaling curves from higgs_scaling.summarize_results."""
+"""Learning curves for HIGGS classifiers.
+
+The plots take the output of `higgs_scaling.summarize_results` and show
+test log loss (`metric="logloss"`) or the Brier score (`metric="brier"`)
+against the number of collision events processed.
+"""
 
 import pandas as pd
 from matplotlib.figure import Figure
@@ -15,7 +20,11 @@ _HIGGS_MODEL_STYLES = {
 
 
 def plot_higgs_models_by_dimension(summary: pd.DataFrame, *, metric: str = "logloss") -> Figure:
-    """Compare the linear baseline, spectral neuron and three MLP depths at each capacity."""
+    """Compare spectral neurons, multilayer perceptrons and a linear classifier.
+
+    Each panel corresponds to one matrix dimension. Its title gives the
+    actual network widths and parameter counts after matching model sizes.
+    """
     return plot_models(
         summary,
         _HIGGS_MODEL_STYLES,
@@ -26,7 +35,7 @@ def plot_higgs_models_by_dimension(summary: pd.DataFrame, *, metric: str = "logl
 
 
 def _higgs_capacity_title(summary: pd.DataFrame, dim: int) -> str:
-    """Show actual depth × width and parameter counts after matching integer widths."""
+    """Format the layer counts, widths and parameter counts for a single panel."""
     capacity = (
         summary.loc[
             (summary["dim"] == dim) & (summary["model"] != "linear"),
@@ -54,7 +63,7 @@ def plot_higgs_spectral_dimensions(
     metric: str = "logloss",
     xlim: tuple[float, float] | None = None,
 ) -> Figure:
-    """Overlay the spectral curves to isolate the effect of matrix dimension."""
+    """Compare the learning curves of spectral neurons with different matrix dimensions."""
     return plot_dimensions(
         summary.loc[summary.model == "spectral"],
         metric=metric,

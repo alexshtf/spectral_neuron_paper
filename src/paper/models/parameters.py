@@ -1,11 +1,13 @@
-"""Match baseline capacities to a spectral dimension d.
+"""Matching the parameter counts of spectral neurons and comparison models.
 
-A symmetric coefficient has p = d(d+1)/2 trainable entries. For HIGGS
-we match the whole network to the spectral model, including its intercept.
-For Criteo we match the cost of each vocabulary entry. The factorization
-machine uses one linear weight and p − 1 latent factors per ID. Its single
-bias and the spectral model's p-entry intercept account for the remaining
-difference in total size.
+A symmetric matrix of dimension d has p = d(d + 1)/2 independent entries.
+For HIGGS we match the total count, including the intercept, by choosing
+the width of a multilayer perceptron.
+
+For Criteo we match the count per feature. A factorization machine uses
+one linear weight and a vector of length p − 1 per feature. Its scalar
+bias and the spectral neuron's p-parameter intercept account for the
+difference in total size when both use the same encoding.
 """
 
 from bisect import bisect_left
@@ -18,24 +20,24 @@ from .pencil import symmetric_size
 
 
 def make_seeded_model[T: nn.Module](factory: Callable[..., T], *args, seed: int, **kwargs) -> T:
-    """Construct a model deterministically without changing the ambient RNG."""
+    """Initialize a model with `seed` and restore PyTorch's random state afterwards."""
     with torch.random.fork_rng():
         torch.manual_seed(seed)
         return factory(*args, **kwargs)
 
 
 def count_parameters(model: nn.Module) -> int:
-    """Count trainable scalars, including embedding rows untouched by the current batch."""
+    """Count all trainable scalars, including every row of each embedding table."""
     return sum(p.numel() for p in model.parameters() if p.requires_grad)
 
 
 def spectral_parameter_count(input_dim: int, dim: int) -> int:
-    """Include the intercept and one packed matrix per input coordinate."""
+    """Count the parameters in the intercept and the matrix for each input feature."""
     return (input_dim + 1) * symmetric_size(dim)
 
 
 def matched_fm_rank(spectral_dim: int) -> int:
-    """Reserve one scalar per feature for the linear term and use the rest as latent factors."""
+    """Return the vector length that matches the spectral model's parameters per feature."""
     return symmetric_size(spectral_dim) - 1
 
 
@@ -44,10 +46,10 @@ def matched_mlp_width(
     depth: int,
     target_parameters: int,
 ) -> int:
-    """Choose the closest parameter budget, breaking ties toward the narrower network.
+    """Return the hidden width whose parameter count is closest to `target_parameters`.
 
-    Parameter count increases with width. Only the two widths on either
-    side of the target can minimize the absolute difference.
+    The count increases with width, so only the two widths bracketing
+    the target need to be compared. Ties go to the narrower network.
     """
 
     def count(width):
@@ -59,5 +61,5 @@ def matched_mlp_width(
 
 
 def mlp_parameter_count(input_dim: int, width: int, depth: int) -> int:
-    """Count weights and biases for equal-width hidden layers and one scalar output."""
+    """Count weights and biases for `depth` equal-width hidden layers and one scalar output."""
     return (depth - 1) * width**2 + (input_dim + depth + 1) * width + 1

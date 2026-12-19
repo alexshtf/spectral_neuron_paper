@@ -1,4 +1,9 @@
-"""From valid checkpoint budgets to the model, metrics and time observed at each event."""
+"""A checkpoint must describe the model immediately after the requested update.
+
+Pausing to evaluate the model should leave subsequent updates unchanged.
+The timing tests distinguish the time spent training from the time spent
+evaluating the model while training is paused.
+"""
 
 import fitstream as fts
 import pytest
@@ -188,7 +193,7 @@ def test_training_time_is_cumulative_but_excludes_suspension(monkeypatch):
 
 
 class _FixedBatches:
-    """Replay a prescribed stream, even when it violates the requested budget."""
+    """A task whose fixed batches can deliberately exceed or fall short of the requested count."""
 
     def __init__(self, batches):
         self.batches = batches

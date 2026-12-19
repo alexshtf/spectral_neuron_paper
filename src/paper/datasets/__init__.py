@@ -1,12 +1,14 @@
-"""Turn source observations into the tensor batches consumed by training.
+"""Training and evaluation data for the spectral neuron experiments.
 
-Start in the dataset package for the meaning of a row and the split rule.
-Each task supplies model inputs and a target tensor. Dense inputs are a
-one-tuple (x,). Sparse Criteo inputs contain IDs and optionally weights.
+A task supplies batches of input and target tensors for one fit. It
+determines which observations to include and how to transform them.
 
-HIGGS and Criteo stream fixed splits from memory maps and share shuffled
-row orders. NIST and rainfall fit on nested subsets of whole days or
-stations. Synthetic tasks draw new inputs from a known target function.
+Training size has a different interpretation in each study. In synthetic
+regression it counts independent draws from a fixed domain. In HIGGS and
+Criteo it counts examples processed, including repeated passes through
+the training set. For solar power and rainfall we count days and stations,
+respectively, so samples of equal size can contain different numbers of
+observations.
 """
 
 from .corpus import Corpus, default_cache_dir

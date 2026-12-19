@@ -1,4 +1,8 @@
-"""Check one classifier and encoding before running the full Criteo comparison."""
+"""A Criteo classifier can run alone or as part of the full comparison.
+
+Its summary should be the same in either case. Running one classifier
+should require only the encoding it uses.
+"""
 
 from io import StringIO
 

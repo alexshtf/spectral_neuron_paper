@@ -1,4 +1,9 @@
-"""Parquet files for raw runs and per-curve statistics for the notebooks."""
+"""Raw experiment results and summaries of repeated fits.
+
+The Parquet files preserve individual runs so the notebooks can reconstruct
+the selection of checkpoints and learning rates before aggregating scores
+across seeds.
+"""
 
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -24,10 +29,11 @@ def result_path(
 
 
 def write_results(rows: pd.DataFrame, path: Path, *, write_mode: WriteMode = "overwrite") -> None:
-    """Replace the results file atomically, optionally adding a model family.
+    """Write the measurements to a Parquet file, replacing it by default.
 
-    Only the small scaling tables are run in shards. Appending rewrites the
-    whole table so the previous file stays readable until the write succeeds.
+    With `write_mode="append"`, the existing and new rows must have the
+    same columns in the same order. Both modes write the complete table
+    to a temporary file before replacing the destination.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     if write_mode == "append" and path.exists():
@@ -45,7 +51,12 @@ def summarize_quantiles(
     group_columns: Sequence[str],
     metrics: Sequence[str],
 ) -> pd.DataFrame:
-    """Report the median, quartiles and number of runs at each point on a curve."""
+    """Return the median and quartiles of each metric within each group.
+
+    The columns in `group_columns` identify a point on a curve, typically
+    a model, dimension and training size. The column `n` counts the runs
+    contributing to that point.
+    """
     metrics = tuple(metrics)
     aggregations: dict[str, tuple[str, str | Callable]] = {}
     for metric in metrics:

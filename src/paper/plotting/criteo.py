@@ -1,4 +1,9 @@
-"""Compare classifiers, feature encodings and capacities on Criteo scaling summaries."""
+"""Learning curves for click prediction on Criteo.
+
+The plots take the output of `criteo_scaling.summarize_results` and show
+test log loss (`metric="logloss"`) or the Brier score (`metric="brier"`)
+against the number of impressions processed.
+"""
 
 from typing import Literal
 
@@ -24,14 +29,19 @@ type CriteoSpectralVariant = Literal[
 
 
 def plot_criteo_models_by_dimension(summary: pd.DataFrame, *, metric: str = "logloss") -> Figure:
-    """Show all five model and encoding combinations for each reference dimension."""
+    """Compare the five combinations of classifier and encoding at each matrix dimension.
+
+    The two linear models appear in every panel. The factorization machine
+    has the same number of parameters per feature as the spectral neuron
+    in that panel.
+    """
     return plot_models(
         summary, _CRITEO_MODEL_STYLES, metric=metric, title="Criteo {metric}: matched models"
     )
 
 
 def plot_criteo_spectral_comparison(summary: pd.DataFrame, *, metric: str = "logloss") -> Figure:
-    """Hold the spectral dimension fixed and vary the encoding of numeric fields."""
+    """Compare the two numeric encodings at each spectral dimension."""
     spectral = {
         name: style for name, style in _CRITEO_MODEL_STYLES.items() if name.startswith("spectral")
     }
@@ -47,7 +57,7 @@ def plot_criteo_spectral_dimensions(
     metric: str = "logloss",
     xlim: tuple[float, float] | None = None,
 ) -> Figure:
-    """Overlay spectral dimensions for one feature encoding."""
+    """Compare spectral neurons of different dimensions using the encoding in `variant`."""
     label = _CRITEO_MODEL_STYLES[variant].label
     return plot_dimensions(
         summary.loc[summary.model == variant],
@@ -63,7 +73,12 @@ def plot_criteo_fm_dimensions(
     metric: str = "logloss",
     xlim: tuple[float, float] | None = None,
 ) -> Figure:
-    """Label the factorization machine curves by embedding rank instead of spectral dimension."""
+    """Compare factorization machines of different ranks.
+
+    The legend gives the actual rank. For example, a model matched to a
+    3 × 3 spectral neuron has five factors and one linear weight per
+    feature, so its curve is labeled 5.
+    """
     fm = summary.loc[summary.model == "fm"]
     return plot_dimensions(
         fm.assign(rank=fm.dim.map(matched_fm_rank)),

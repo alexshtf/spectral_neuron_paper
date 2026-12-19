@@ -1,4 +1,4 @@
-"""Fit both constrained inputs and compare the serial and parallel entry points."""
+"""Serial and parallel fits must agree for surfaces constrained in both coordinates."""
 
 from dataclasses import replace
 from io import StringIO

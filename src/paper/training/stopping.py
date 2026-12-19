@@ -1,13 +1,17 @@
-"""Decide when to stop training and which model to restore.
+"""Early stopping and selection of the best checkpoint.
 
-Suppose validation loss falls from 0.30000 to 0.29999 with min_delta
-set to 0.0001. The new model is the best so far, yet this small change
-still costs one check of patience.
+Suppose the validation loss drops from 0.30000 to 0.29999. The new
+model may be the best so far even if the improvement is too small to
+justify extending training.
 
-FitStream's early_stop sees every check and compares the score with
-the one at the last patience reset. The best_model tracker sees only
-finite scores and replaces its one snapshot on any strict improvement.
-Even the check that ends training can supply the model we restore.
+FitStream's `fts.early_stop` resets its counter only when the score
+decreases by more than `min_delta` relative to the last reset. If that
+reset was at 0.30000 and `min_delta=0.0001`, the decrease above counts
+toward the stopping limit.
+
+We use `fts.best_model` to track the lowest finite score independently.
+It saves the model on every strict improvement, including one at the
+final validation check.
 """
 
 from itertools import islice
@@ -34,12 +38,18 @@ def fit_until_plateau(
     patience: int,
     min_delta: float,
 ) -> dict:
-    """Train until validation stalls and restore the model with the lowest finite score.
+    """Train with early stopping and restore the best model in place.
 
-    Choose the smallest whole number of epochs covering min_steps_per_check.
-    Stop at the patience limit or max_checks, whichever comes first.
-    best_epoch identifies the earliest finite minimum. epochs_trained
-    and steps_trained include the work done after that minimum.
+    Between validation checks we train for the fewest whole epochs that
+    give at least `min_steps_per_check` updates. Training ends after
+    `patience` consecutive checks without sufficient improvement or
+    `max_checks` checks in total, whichever comes first.
+
+    The result reports the lowest finite score and the first epoch at
+    which we observed it (`best_epoch`). The totals `epochs_trained` and
+    `steps_trained` include any subsequent training. The flag `reached_cap`
+    indicates whether we used all `max_checks` checks. If no score is
+    finite, the function raises `ValueError`.
     """
     metric = objective.validation_metric
     steps_per_epoch = ceil(len(task.features) / task.batch_size)
@@ -78,12 +88,13 @@ def epoch_checkpoints(
     epochs_per_check: int,
     max_checks: int,
 ):
-    """Yield one event per block of complete epochs, including short final batches.
+    """Return one event per block of `epochs_per_check` complete epochs.
 
-    NIST reuses fixed tensors, so we take the last epoch_stream event
-    from each block of epochs. Rainfall draws new threshold queries
-    in each batch. For such tasks we give train_events the equivalent
-    cumulative example counts so the task controls the sampling.
+    For fixed tensors we take the final `fts.epoch_stream` event in each
+    block. The rainfall task draws new thresholds on each pass, so we
+    use `train_events` with the equivalent cumulative example counts.
+    Both methods include the last batch of each epoch even when it is
+    shorter than the others.
     """
     if isinstance(task, TensorTask):
         epochs = fts.epoch_stream(
@@ -109,11 +120,11 @@ def epoch_checkpoints(
 
 
 def _finite_snapshots(metric: str):
-    """Filter scores for snapshotting after early_stop has seen every check.
+    """Pass only finite validation scores to `fts.best_model`.
 
-    With a finite reference score, NaN and positive infinity consume
-    patience. Neither can replace a saved model. The reducer in
-    _restore_best retains the last valid snapshot across such checks.
+    After a finite reference score, `NaN` and positive infinity still
+    count toward the early stopping limit. Neither can replace the
+    previously saved state.
     """
     best_model = fts.best_model(metric)
 
@@ -124,7 +135,11 @@ def _finite_snapshots(metric: str):
 
 
 def _restore_best(model: nn.Module, events, metric: str) -> tuple[float, int, int]:
-    """Keep the metric history and just one model snapshot, even if the final check fails."""
+    """Restore the earliest model with the lowest finite validation score.
+
+    Return that score, its one-based check number and the total number
+    of checks. We retain the score history and only one model state.
+    """
     history, best = fts.collect(events, include=[metric], reducers={"best_state": _last_valid})
     if best["best_state"] is None:
         raise ValueError("No finite validation score during training")

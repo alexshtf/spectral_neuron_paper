@@ -1,14 +1,14 @@
-"""Compare HIGGS logit changes with the Weyl bound, feature by feature.
+"""HIGGS sensitivity histograms by feature and perturbation magnitude.
 
-A shell is a range of absolute perturbation sizes. Each cell shows the
-distribution of the fraction of the bound used in one shell and one
-feature. The curves overlay matrix dimensions and the vertical line at
-one marks equality in the bound.
+Columns correspond to features and rows to intervals of absolute
+perturbation magnitude, called shells in the figure. For each matrix
+dimension we plot the distribution of the absolute logit change divided
+by its upper bound from Weyl's inequality. The vertical line at one
+marks equality in the bound.
 
-We pool counts within each run and shell, divide by the number of
-defined ratios there, then average the resulting probabilities across
-runs. This gives each contributing run equal weight even when the shell
-contains different numbers of observations across runs.
+Each step height is a bin probability averaged across fitted models of
+the same dimension. Vertical scales are shared within a panel and can
+differ between panels.
 """
 
 from itertools import cycle
@@ -30,10 +30,12 @@ def plot_higgs_deviation_shell_grid(
     feature_column_width_mm: float = 24.0,
     shell_row_height_mm: float = 18.0,
 ) -> Figure:
-    """Plot mean histograms in two stacked grids of feature columns.
+    """Plot sensitivity histograms for a single value of `noise_level`.
 
-    Each shell combines the same number of consecutive magnitude bins.
-    Cell dimensions are physical sizes in millimeters for the paper figure.
+    Each row combines an equal number of consecutive magnitude bins, so
+    `shell_count` must divide the number of bins. The two stacked grids
+    each contain half the features. Column width and row height are in
+    millimeters.
     """
     noise_level, cells = _mean_higgs_deviation_shells(results, shell_count=shell_count)
     styles = _dimension_styles(sorted(cells.index.unique("dim")))
@@ -76,11 +78,12 @@ def _mean_higgs_deviation_shells(
     *,
     shell_count: int,
 ):
-    """Pool bins within runs, then average the resulting probabilities across runs.
+    """Normalize each run's histogram before averaging across runs.
 
-    Zero bounds have undefined ratios. Ratios above one count toward the
-    denominator but have no bin in the displayed interval. A run with no
-    defined ratio in a shell contributes no curve there.
+    Each run with a defined ratio in the interval gets equal weight.
+    A zero bound makes the ratio undefined, so we exclude that observation.
+    Ratios above one enter the denominator even though the displayed bins
+    end at one.
     """
     noise_levels = results["noise_level"].unique()
     if len(noise_levels) != 1:
@@ -132,7 +135,7 @@ def _shell_labels(noise_level, shell_count):
 
 
 def _draw_feature_group(subfigure, feature_group, cells, styles, shell_labels, *, aspect):
-    """Draw one half of the features, with magnitude increasing down the rows."""
+    """Draw one group of features with larger perturbations in successive rows."""
     shell_count = len(shell_labels)
     ratio_edges = np.linspace(0, 1, cells.shape[1] + 1)
     axes = subfigure.subplots(
@@ -170,7 +173,7 @@ def _draw_feature_group(subfigure, feature_group, cells, styles, shell_labels, *
 
 
 def _draw_histograms(ax, curves, styles, edges):
-    """Draw one feature and magnitude range, with a common scale across dimensions."""
+    """Use a common vertical scale for the matrix dimensions compared in one panel."""
     peak = curves.max().max()
     ax.set(xlim=(0, 1), ylim=(0, peak / 0.85 if peak > 0 else 1))
     for dim, heights in zip(curves.index, curves.to_numpy(), strict=True):

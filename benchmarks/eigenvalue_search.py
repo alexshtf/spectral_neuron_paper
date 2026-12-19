@@ -1,8 +1,12 @@
-"""Benchmark two ways of computing the middle eigenvalue on a GPU.
+"""Compare two GPU methods for computing the middle eigenvalue of a symmetric matrix.
 
-Check accuracy against float64 eigvalsh before timing the float32 baseline
-and the mixed-precision search. Timings cover forward evaluation on resident
-matrices. The training code uses its own PyTorch eigenvalue operations.
+The baseline computes all eigenvalues with `torch.linalg.eigvalsh` in
+single precision. The alternative uses a mixed-precision golden-section
+search for the middle eigenvalue. Before timing either method we check
+both against `torch.linalg.eigvalsh` in double precision.
+
+We time only forward evaluation on matrices already on the GPU. The
+measurements exclude gradient computation and training.
 """
 
 import argparse
@@ -48,7 +52,12 @@ def main():
 
 
 def check_accuracy():
-    """Compare each precision choice on well-separated, clustered and repeated spectra."""
+    """Compare the eigenvalue estimates with a double-precision reference.
+
+    We compute the reference from the same single-precision input the
+    methods receive. This matters for a repeated eigenvalue, which may
+    split into distinct values as the matrix is rounded.
+    """
     rows = []
     for dim in DIMS:
         for family, matrix in matrix_cases(dim, 256, seed=20261107 + dim).items():
@@ -67,7 +76,12 @@ def check_accuracy():
 
 
 def benchmark_timings(output):
-    """Time eager calls and CUDA graph replay, checking that replay sees input changes."""
+    """Time both methods and compare two ways of running the search on the GPU.
+
+    For the search, we time ordinary PyTorch calls and replay of a
+    recorded CUDA graph. Before timing replay we rescale the input and
+    check that the graph recomputes the eigenvalue for the new matrix.
+    """
     rows = []
     for batch in BATCHES:
         for dim in DIMS:
@@ -110,7 +124,12 @@ def benchmark_timings(output):
 
 
 def measure(function, *, repeats=3, trials=5):
-    """Report wall and device time in microseconds per call after warmup."""
+    """Measure elapsed wall time and GPU time in microseconds per call.
+
+    After three warmup calls, each trial averages `repeats` calls. We
+    synchronize the GPU at the end of the trial so that the wall time
+    includes the work submitted by the last call.
+    """
     for _ in range(3):
         function()
     torch.cuda.synchronize()
@@ -139,7 +158,12 @@ def measure(function, *, repeats=3, trials=5):
 
 
 def error_row(estimate, matrix, reference, method, dim, family):
-    """Normalize absolute eigenvalue error by the spectral norm of each input."""
+    """Summarize absolute eigenvalue errors relative to the scale of each matrix.
+
+    The middle eigenvalue can be zero even for a matrix with large entries.
+    We therefore divide the absolute error by the spectral norm of the
+    matrix, with a lower limit of `1e-30` on the denominator.
+    """
     norm = torch.linalg.matrix_norm(matrix.double(), ord=2)
     errors = (estimate.double() - reference).abs() / norm.clamp_min(1e-30)
     quantiles = torch.quantile(errors, errors.new_tensor([0.5, 0.95, 1.0])).cpu().tolist()
@@ -156,7 +180,12 @@ def error_row(estimate, matrix, reference, method, dim, family):
 
 
 def matrix_cases(dim, count, seed):
-    """Create independent validation matrices, all returned on the GPU."""
+    """Construct batches of test matrices on the GPU.
+
+    The cases include random symmetric matrices at several scales,
+    matrices with close or repeated eigenvalues, scalar multiples of the
+    identity and matrices from newly initialized spectral neurons.
+    """
     generator = torch.Generator(device="cuda").manual_seed(seed)
     raw = torch.randn(count, dim, dim, generator=generator, device="cuda")
     general = (raw + raw.mT) / (2 * dim**0.5)
@@ -195,17 +224,26 @@ def golden_eigenvalue(
     work_dtype=torch.float64,
     sign_dtype=torch.float32,
 ):
-    """Approximate the eigenvalue at zero-based index k of each symmetric matrix.
+    """Approximate an ordered eigenvalue of each symmetric matrix by golden-section search.
 
-    On a diagonal input, the nuclear norm of A - t I is the sum of absolute
-    distances from t to the diagonal entries. Its minimum gives the median.
-    Adding (d - 1 - 2k)t moves the minimum to the kth ordered entry. The
-    same reasoning applies in an eigenbasis of any real symmetric matrix.
+    For A = diag(1, 3, 8), the nuclear norm of A − tI is the sum
+    |1 − t| + |3 − t| + |8 − t|. Its minimizer is the median, 3.
 
-    Center and scale each input, then search between its Gershgorin bounds.
-    Fixed iteration counts and torch.where keep the decisions on the GPU.
-    This forward benchmark assumes finite inputs and measures accuracy
-    empirically. The search has no custom backward pass.
+    For any symmetric d × d matrix the same argument applies in an
+    eigenbasis. To select the eigenvalue at zero-based position k = `index`
+    in ascending order, we minimize
+
+        g(t) = ‖A − tI‖_* + (d − 1 − 2k)t.
+
+    Between consecutive eigenvalues, let j count the eigenvalues below t.
+    The slope of the nuclear norm is j − (d − j), so the slope of g is
+    2(j − k) − 1. It changes from negative to positive at the desired
+    eigenvalue.
+
+    We center and scale each matrix and use the Gershgorin bounds to
+    bracket its spectrum. A fixed number of iterations with `torch.where`
+    keeps the search on the GPU. We return the estimate on the original
+    scale and in the input dtype.
     """
     output_dtype = matrix.dtype
     matrix = matrix.to(work_dtype)
@@ -254,11 +292,16 @@ def golden_eigenvalue(
 
 
 def sign_objective(matrix, point, eye, coefficient, iterations, sign_dtype):
-    """Approximate ||matrix - point I||_* + coefficient * point.
+    """Approximate the objective in `golden_eigenvalue` at each trial point.
 
-    The last two Newton--Schulz updates and the objective reduction use the
-    outer problem's dtype. This reduces objective-comparison roundoff without
-    doing every matrix multiplication in double precision.
+    For a symmetric matrix B, the Frobenius inner product of B with its
+    matrix sign equals the sum of the absolute eigenvalues of B. We use
+    this identity with B = A − tI to estimate the nuclear norm.
+
+    In the mixed-precision search, we approximate the matrix sign by
+    Newton–Schulz iteration in single precision. The last two updates
+    and the final inner product use double precision to reduce roundoff
+    when comparing nearby objective values.
     """
     shifted = matrix - point[..., None, None] * eye
     scale = torch.linalg.vector_norm(shifted, dim=(-2, -1), keepdim=True)
@@ -276,7 +319,7 @@ def sign_objective(matrix, point, eye, coefficient, iterations, sign_dtype):
 
 
 def environment():
-    """Record the numerical settings and source versions alongside the measurements."""
+    """Record the hardware, software versions, numerical settings and source hashes for the run."""
     return dict(
         torch_version=torch.__version__,
         cuda_version=torch.version.cuda,

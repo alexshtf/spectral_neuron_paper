@@ -1,4 +1,4 @@
-"""Small Criteo input shared by preprocessing and end-to-end experiment tests."""
+"""A small Criteo file for the preprocessing and experiment tests."""
 
 from pathlib import Path
 
@@ -6,7 +6,12 @@ from paper.datasets.criteo import NUM_CATEGORICAL_FIELDS, NUM_NUMERIC_FIELDS
 
 
 def write_tiny_criteo(path: Path, rows: int = 100) -> None:
-    """Mix missing and negative integers with repeating categories of different frequencies."""
+    """Write impressions that exercise both encodings of the numeric fields.
+
+    The examples include negative integers and missing values. Categories
+    repeat at different rates so that a frequency cutoff can retain some
+    values and exclude others.
+    """
     lines = []
     for row in range(rows):
         label = int(row % 4 == 0)

@@ -1,12 +1,15 @@
-"""Fit random functions and measure approximation error at fixed sample budgets.
+"""Approximating known functions with spectral neurons.
 
-A Run fixes the target, model, learning rate and random seeds. We train it
-once on a stream of examples and log both errors at every checkpoint. The
-test set measures the underlying function, even with noisy training labels.
+Each run fits one model to a fixed target at a constant learning rate.
+We record the root mean squared error (RMSE) on the validation and test
+sets at several checkpoints.
 
-summarize_results uses only validation RMSE for both decisions. At each
-budget it chooses the best checkpoint so far for each run, then one rate
-across seeds. Only then do we summarize the selected test errors.
+For a budget of 320 examples, for instance, we first select the checkpoint
+with the lowest validation RMSE among those that used at most 320 examples.
+We do this separately for each run. We then select the learning rate with
+the lowest median validation RMSE across target and initialization seeds.
+Only the test errors at the selected checkpoints and rate contribute to
+the reported curve.
 """
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -57,7 +60,12 @@ RAW_COLUMNS = [*RUN_ID_COLUMNS, "step", "train_size", *METRIC_COLUMNS]
 
 @dataclass(frozen=True)
 class FitSpec:
-    """Pair a target family with the number of inputs constrained to be monotone."""
+    """A target family and the shape constraint on the fitted model.
+
+    For example, `FitSpec("monotone", 0)` specifies an unconstrained fit
+    to a monotone target. Setting `n_monotone=1` requires the fit to be
+    nondecreasing in the last coordinate.
+    """
 
     target_kind: TargetKind
     n_monotone: int
@@ -74,7 +82,7 @@ _DEFAULT_BATCH_SIZE = 32
 
 @dataclass(frozen=True)
 class Profile:
-    """A grid of fits and the sample counts at which to measure each one."""
+    """The targets, model sizes, learning rates, seeds and checkpoints for a study."""
 
     complexities: tuple[int, ...]
     target_seeds: range
@@ -102,7 +110,7 @@ def run_profile(
     progress: bool = False,
     progress_file: TextIO | None = None,
 ) -> pd.DataFrame:
-    """Run the grid and concatenate the checkpoint histories into the raw table."""
+    """Run every fit in the profile and return one row per training checkpoint."""
     run = partial(
         run_one, profile=profile, input_dim=input_dim, val_size=val_size, test_size=test_size
     )
@@ -120,7 +128,12 @@ def run_profile(
 def run_one(
     run: Run, *, profile: Profile, input_dim: int, val_size: int, test_size: int
 ) -> pd.DataFrame:
-    """Pair a seeded target and validation set with a fresh training stream and model."""
+    """Fit one model and return its error history.
+
+    The experiment uses `target_seed` for both the target function and
+    the validation sample, and `init_seed` for both the initial parameters
+    and the training sample. This pairs runs across learning rates.
+    """
     spec = TargetSpec(run.fit.target_kind, run.complexity, run.target_seed)
     task = make_synthetic_task(
         make_target(spec, input_dim=input_dim),
@@ -149,7 +162,7 @@ def run_one(
 def fit(
     task: SyntheticTask, model: nn.Module, *, lr: float, checkpoints: Sequence[int]
 ) -> pd.DataFrame:
-    """Attach validation and test RMSE to the same live model at each checkpoint."""
+    """Train one model and record its validation and test RMSE at each checkpoint."""
     events = fts.pipe(
         train_events(task, model, lr=lr, checkpoints=checkpoints, loss=REGRESSION_OBJECTIVE.loss),
         fts.augment(fts.evaluate((task.x_val, task.y_val), metrics={"val_rmse": rmse})),
@@ -160,13 +173,11 @@ def fit(
 
 @dataclass(frozen=True)
 class RunGrid:
-    """Generate one trajectory per combination of profile settings.
+    """The combinations of settings that require separate training runs.
 
-    FitSpec pairs the target family and model constraint. Crossing those
-    pairs with the same target seeds, initialization seeds, dimensions,
-    complexities, noise levels and rates lets us compare models on the
-    same draws. Training budgets are checkpoints within a run, so adding
-    a budget adds a measurement to each trajectory.
+    Adding a learning rate adds a run for each combination of target,
+    model, noise level and seeds. Adding a training size adds another
+    checkpoint within each existing run.
     """
 
     profile: Profile
@@ -185,7 +196,7 @@ class RunGrid:
 
 @dataclass(frozen=True)
 class Run:
-    """One trajectory. The initialization seed also fixes its stream of training examples."""
+    """The settings for one fit, shared by all of its checkpoints."""
 
     dim: int
     complexity: int
@@ -211,7 +222,7 @@ class Run:
 
 
 def summarize_results(raw: pd.DataFrame, profile: Profile) -> pd.DataFrame:
-    """Report test RMSE quantiles over target and initialization seeds."""
+    """Return the median and quartiles of test RMSE after checkpoint and learning rate selection."""
     validate_raw(raw, profile)
     checkpoints = select_checkpoints(raw, profile.train_sizes)
     return summarize_quantiles(
@@ -222,7 +233,11 @@ def summarize_results(raw: pd.DataFrame, profile: Profile) -> pd.DataFrame:
 
 
 def validate_raw(raw: pd.DataFrame, profile: Profile) -> None:
-    """Validate that raw results are a complete run of a synthetic profile."""
+    """Check that the run and checkpoint grids match the profile and that all errors are finite.
+
+    The synthetic summaries require a complete error history for each
+    run so that checkpoint selection uses the same budgets for all seeds.
+    """
     if raw.columns.tolist() != RAW_COLUMNS:
         raise ValueError("synthetic result columns do not match the raw schema")
 
@@ -247,10 +262,12 @@ def validate_raw(raw: pd.DataFrame, profile: Profile) -> None:
 
 
 def select_checkpoints(raw: pd.DataFrame, budgets: Sequence[int]) -> pd.DataFrame:
-    """Choose the earliest validation minimum within each budget for each run.
+    """Select the checkpoint with the lowest validation RMSE for each run and budget.
 
-    In the returned rows train_size is the allowed budget. The step column
-    still identifies the actual checkpoint, which can be earlier.
+    Ties go to the earliest checkpoint. The result records the budget in
+    `train_size` and the selected update in `step`. With batches of 32, a
+    row with `train_size=320` and `step=5` represents a model selected after
+    160 examples out of an allowed 320.
     """
     ranked = raw.sort_values([*RUN_ID_COLUMNS, "val_rmse", "step"])
     selected = [
@@ -263,7 +280,7 @@ def select_checkpoints(raw: pd.DataFrame, budgets: Sequence[int]) -> pd.DataFram
 
 
 def select_evaluations(checkpoints: pd.DataFrame) -> pd.DataFrame:
-    """Keep all seed pairs at the rate with the lowest median validation RMSE."""
+    """Return the selected checkpoints for all seed pairs at the chosen learning rate."""
     learning_rates = select_learning_rates(
         checkpoints,
         curve_columns=CURVE_COLUMNS,
@@ -279,7 +296,7 @@ def select_evaluations(checkpoints: pd.DataFrame) -> pd.DataFrame:
 def standard_profiles(
     complexities: tuple[int, ...], *, fits: tuple[FitSpec, ...] = FITS
 ) -> dict[str, Profile]:
-    """Return the shared synthetic experiment profiles for one target family."""
+    """Return the `sanity`, `small` and `full` profiles for the specified targets."""
     return {
         "sanity": Profile(
             fits=fits,

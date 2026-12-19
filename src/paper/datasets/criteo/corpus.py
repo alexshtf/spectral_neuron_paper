@@ -1,8 +1,8 @@
-"""Parse the Criteo TSV once for all feature encodings.
+"""Raw Criteo arrays shared by the two feature encodings.
 
-The raw cache has three arrays sharing a row index. Labels are bytes,
-integer fields use int32 and eight-digit hexadecimal hashes use uint32.
-Only the row count is needed to recover the split boundaries.
+We parse the tab-separated file once and store the click indicators,
+integer fields and category hashes as `uint8`, `int32` and `uint32` arrays,
+respectively. The rows retain their original order in all three arrays.
 """
 
 import fcntl
@@ -46,7 +46,7 @@ def prepare_corpus(
     progress: bool = False,
     progress_file: TextIO | None = None,
 ) -> CriteoCorpus:
-    """Open a cached corpus or stream the source into it under a single writer lock."""
+    """Open the cached Criteo data or build it from the tab-separated source file."""
     cache_dir.mkdir(parents=True, exist_ok=True)
     report = Progress(progress, progress_file)
     with exclusive_lock(cache_dir / ".corpus.lock"):
@@ -86,7 +86,10 @@ def _write_arrays(raw_path: Path, cache_dir: Path, chunk_size: int, report: Prog
 
 
 def _parse_numerics(chunk: pd.DataFrame) -> np.ndarray:
-    """Use the smallest int32 for blanks so zero remains a valid measurement."""
+    """Convert the numeric fields to `int32`, preserving the distinction between zero and missing.
+
+    The smallest representable integer, `MISSING_NUMERIC`, denotes an empty field.
+    """
     raw = chunk.loc[:, NUMERIC_COLUMNS].to_numpy(dtype=np.float64)
     present = ~np.isnan(raw)
     values = np.full(raw.shape, MISSING_NUMERIC, dtype=np.int32)
@@ -95,7 +98,7 @@ def _parse_numerics(chunk: pd.DataFrame) -> np.ndarray:
 
 
 def _parse_categories(chunk: pd.DataFrame) -> np.ndarray:
-    """Decode one categorical field at a time to bound the temporary string storage."""
+    """Decode one field at a time so that only one column of temporary strings is needed."""
     ids = np.empty((len(chunk), NUM_CATEGORICAL_FIELDS), dtype=np.uint32)
     for i, column in enumerate(CATEGORICAL_COLUMNS):
         hashes = chunk[column].fillna("").to_numpy(dtype="S8")
@@ -110,10 +113,11 @@ _HEX_VALUE[ord("A") : ord("F") + 1] = np.arange(10, 16)
 
 
 def _parse_hex(hashes: np.ndarray) -> np.ndarray:
-    """Decode one field a digit at a time across all rows in the chunk.
+    """Convert eight-digit hexadecimal hashes to unsigned integers.
 
-    Zero denotes a blank. A present all-zero hash shares code 1 with
-    00000001, keeping both distinct from a missing observation.
+    Reserving zero for missing values maps the two hashes `00000000` and
+    `00000001` to the same integer, 1. We vectorize the conversion over
+    rows, processing one digit position at a time.
     """
     encoded = hashes.view(np.uint8).reshape(-1, 8)
     present = encoded[:, 0] != 0
@@ -127,7 +131,7 @@ def _parse_hex(hashes: np.ndarray) -> np.ndarray:
 
 @dataclass(frozen=True)
 class CriteoCorpus(Corpus):
-    """Paths and split boundaries that workers can share without copying rows."""
+    """A reference to the raw Criteo arrays and their split boundaries."""
 
     cache_dir: Path
     rows: int
@@ -154,7 +158,7 @@ class CriteoCorpus(Corpus):
 
 @contextmanager
 def exclusive_lock(path: Path) -> Iterator[None]:
-    """Let concurrent model runs share one writer per cache entry."""
+    """Allow only one process at a time to create a given cache entry."""
     with path.open("a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield

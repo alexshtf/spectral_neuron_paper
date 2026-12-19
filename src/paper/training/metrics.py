@@ -1,8 +1,9 @@
-"""Define training losses and the metrics used for selection and reporting.
+"""Losses for training and metrics for model selection and reporting.
 
-Batched evaluators sum errors over observations before dividing, so
-a short final batch has its proper weight. The objectives at the end
-of the module pair each loss with its validation and test metrics.
+Regression minimizes mean squared error and reports RMSE. Binary
+classification minimizes log loss and also reports the Brier score
+on the test set. We aggregate errors over observations before averaging,
+so a short final batch receives the appropriate weight.
 """
 
 from collections.abc import Callable, Iterable
@@ -22,7 +23,12 @@ type Evaluator = Callable[[nn.Module, Iterable[Batch]], dict[str, float]]
 
 @dataclass(frozen=True)
 class Objective:
-    """Specify the differentiable loss, both scoring passes and the key to minimize."""
+    """A training loss, validation and test evaluators, and the metric to minimize.
+
+    `validation_metric` names the score after `evaluate_on` adds the split
+    prefix. For example, `evaluate_regression` returns `rmse` and the
+    selection criterion is `val_rmse`.
+    """
 
     loss: Loss
     validation: Evaluator
@@ -33,7 +39,13 @@ class Objective:
 def evaluate_binary(
     model: nn.Module, batches: Iterable[Batch], *, include_brier: bool = True
 ) -> dict[str, float]:
-    """Score logits by mean log loss and optionally the Brier score of the probabilities."""
+    """Return mean log loss and, by default, the Brier score.
+
+    We compute log loss directly from the logits. For the Brier score
+    we apply the sigmoid and average the squared differences between
+    the predicted probabilities and the labels. Set `include_brier=False`
+    to skip this second calculation.
+    """
     logloss = brier = 0.0
     count = 0
     with evaluating(model):
@@ -50,7 +62,7 @@ def evaluate_binary(
 
 
 def evaluate_regression(model: nn.Module, batches: Iterable[Batch]) -> dict[str, float]:
-    """Compute a single RMSE over all targets in the split."""
+    """Return the square root of the mean squared error over all observations in `batches`."""
     squared_error = torch.zeros(())
     count = 0
     with evaluating(model):
@@ -62,13 +74,17 @@ def evaluate_regression(model: nn.Module, batches: Iterable[Batch]) -> dict[str,
 
 
 def rmse(predictions: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
-    """Score a complete in-memory tensor pair for FitStream's evaluate augmenter."""
+    """Compute the root mean squared error when all predictions and labels fit in memory."""
     return F.mse_loss(predictions, labels).sqrt()
 
 
 @contextmanager
 def evaluating(model: nn.Module):
-    """Run inference and then restore the training flag of every submodule."""
+    """Run inference and restore each module's original training mode on exit.
+
+    We restore the flags individually because different submodules can
+    be in different modes.
+    """
     modes = [(module, module.training) for module in model.modules()]
     model.eval()
     try:

@@ -1,12 +1,12 @@
-"""Train once and observe the live model at exact example budgets.
+"""FitStream events at specified numbers of training examples.
 
-For checkpoints (100, 300), train_events processes 100 examples, yields,
-then processes 200 more with the same optimizer state. Both events refer
-to the same mutable model. Use fts.pipe to evaluate it before the stream
-advances, or fts.best_model to keep a snapshot for later use.
+With `checkpoints=(100, 300)`, `train_events` pauses after 100 examples,
+then processes another 200 with the same model and optimizer state.
+Both events reference the same mutable model. Evaluating them after the
+iterator is exhausted would therefore measure the final model twice.
 
-For fixed evaluation tensors use fts.evaluate. For a split too large to
-hold in memory, evaluate_on opens a fresh batch iterator at each check.
+We use `fts.augment` to score each model before training resumes and
+`fts.best_model` when we need to retain the best state for later use.
 """
 
 from collections.abc import Iterator, Sequence
@@ -29,12 +29,13 @@ def train_events(
     checkpoints: Sequence[int],
     loss: Loss,
 ) -> Iterator[fts.Event]:
-    """Yield the live model after each cumulative example budget.
+    """Train `model` and yield a FitStream event at each cumulative example count.
 
-    Checkpoints count examples from the start of training. Each must
-    fall on a batch boundary, allowing a short final batch. In each event
-    step counts optimizer updates, train_size counts examples and
-    train_seconds excludes time spent evaluating the suspended stream.
+    Checkpoints must fall on minibatch boundaries, allowing a short final
+    batch. Each event includes the model, the number of optimizer updates
+    (`step`), examples processed (`train_size`) and cumulative training time
+    (`train_seconds`). The timer excludes evaluation while the iterator is
+    suspended.
     """
     optimizers = tuple(_adam_optimizers(model, lr=lr))
     batches = task.train_batches(checkpoints[-1])
@@ -64,10 +65,10 @@ def train_events(
 
 
 def _adam_optimizers(model: nn.Module, *, lr: float) -> Iterator[torch.optim.Optimizer]:
-    """Route sparse embedding gradients to SparseAdam and dense gradients to Adam.
+    """Use `SparseAdam` for sparse embedding gradients and `Adam` for dense gradients.
 
-    A sparse neuron can have both kinds of parameters. Both optimizers
-    step after the same backward pass.
+    A sparse spectral neuron needs both optimizers because the intercept
+    has a dense gradient. Both updates use the same backward pass.
     """
     sparse = {
         layer.weight
@@ -83,10 +84,11 @@ def _adam_optimizers(model: nn.Module, *, lr: float) -> Iterator[torch.optim.Opt
 
 
 def evaluate_on(name: str, batches: BatchFactory, evaluate: Evaluator):
-    """Build a FitStream augmenter for one named split.
+    """Return a FitStream augmenter that scores a fresh pass over a dataset.
 
-    Call the batch factory anew at each checkpoint. Prefix each metric
-    with the split name and accumulate evaluation time across checks.
+    For example, `evaluate_on("val", task.val_batches, evaluate_regression)`
+    calls `task.val_batches()` at each checkpoint. It reports the score as
+    `val_rmse` and cumulative validation time as `val_seconds`.
     """
     elapsed = 0.0
 
@@ -103,7 +105,11 @@ def evaluate_on(name: str, batches: BatchFactory, evaluate: Evaluator):
 
 
 def validate_checkpoints(values: Sequence[int], *, batch_size: int) -> None:
-    """Only the final budget can stop partway through a minibatch."""
+    """Require positive, strictly increasing example counts.
+
+    All checkpoints except the last must be multiples of `batch_size`.
+    Splitting an intermediate batch would change the optimizer updates.
+    """
     if not values or values[0] <= 0 or any(a >= b for a, b in pairwise(values)):
         raise ValueError("checkpoints must be positive and strictly increasing")
     if any(size % batch_size for size in values[:-1]):

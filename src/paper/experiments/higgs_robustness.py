@@ -1,14 +1,18 @@
-"""How much of the spectral sensitivity bound does a HIGGS model use?
+"""Sensitivity of HIGGS logits to perturbations of individual features.
 
-Changing standardized feature i by delta adds delta * A_i to the matrix
-pencil. Weyl's inequality bounds the absolute change in the selected
-eigenvalue (the logit) by abs(delta) times the spectral norm of A_i.
+Changing standardized feature i by δ adds δ Aᵢ to the spectral neuron's
+matrix. Its logit f(x) is an ordered eigenvalue of that matrix. With eᵢ
+denoting the corresponding coordinate vector, Weyl's inequality gives
 
-Replay the spectral fits at the largest scaling budget. For every test
-event, perturb one feature at a time and divide the absolute logit change
-by its bound. A result row stores the distribution of this ratio for one
-model, feature and perturbation magnitude bin. Separate counts preserve
-zero bounds and ratios above one for inspection.
+    |f(x + δ eᵢ) − f(x)| ≤ |δ| ‖Aᵢ‖₂.
+
+For example, if the coefficient matrix Aᵢ has spectral norm 2, changing
+the feature by half a standard deviation can change the logit by at most 1.
+
+To measure how tight the bound is, we divide the observed absolute change
+by the bound whenever it is positive. For each model and feature we
+record the distribution of this ratio over test events, grouped by
+perturbation magnitude. We count zero bounds separately.
 """
 
 import argparse
@@ -103,10 +107,11 @@ def run_profile(
     progress: bool = False,
     progress_file: TextIO | None = None,
 ) -> pd.DataFrame:
-    """Replay the selected runs with the same test perturbations across models.
+    """Reproduce the selected HIGGS fits and apply the same perturbations to each model.
 
-    The scaling table contains seeds and rates, so we can reproduce the
-    fitted models without keeping a checkpoint file for every trajectory.
+    The scaling results supply the learning rates and the seeds for the
+    training order and initialization. We retrain each spectral neuron
+    to the largest checkpoint before measuring its sensitivity.
     """
     noise_level = _noise_level(noise_level)
     runs = selected_runs(scaling_results, profile)
@@ -150,7 +155,7 @@ def selected_runs(
     scaling_results: pd.DataFrame,
     profile: Profile,
 ) -> tuple[Run[HiggsModelSpec], ...]:
-    """Select final-checkpoint spectral runs from a HIGGS scaling result."""
+    """Return the spectral evaluation runs at the largest training size in `profile`."""
     spectral = scaling_results.loc[scaling_results.model == "spectral"]
     fits = select_evaluations(spectral, profile, HiggsModelSpec.grid(profile, "spectral"))
     budget = profile.train_sizes[-1]
@@ -177,7 +182,7 @@ def run_selected(
     ratio_bins: int = RATIO_BINS,
     perturbation_seed: int = PERTURBATION_SEED,
 ) -> pd.DataFrame:
-    """Retrain to the final budget and measure sensitivity on the held-out events."""
+    """Retrain one spectral neuron and measure its sensitivity to each feature on the test set."""
     task, model = prepare_run(run, corpus=corpus, batch_size=batch_size)
     (event,) = train_events(
         task,
@@ -213,11 +218,15 @@ def deviation_histograms(
     ratio_bins: int = RATIO_BINS,
     perturbation_seed: int = PERTURBATION_SEED,
 ) -> pd.DataFrame:
-    """Draw independent uniform changes in [-noise_level, noise_level].
+    """Measure the effect of perturbing one feature at a time on each test event.
 
-    Reuse each batch's unperturbed pencils and logits across coordinates.
-    Compute both sides of the bound in double precision, since nearby
-    eigenvalues can give very small changes.
+    For every feature and event we draw an independent perturbation,
+    uniform on `[-noise_level, noise_level]` in standardized units. All
+    perturbations of an event start from its unmodified feature vector.
+
+    We evaluate the original matrix and logit once per event and reuse
+    them for all features. We compute the logit differences and their
+    bounds in double precision to reduce roundoff error.
     """
     rng = np.random.default_rng(perturbation_seed)
     with evaluating(model):
@@ -244,10 +253,12 @@ def deviation_histograms(
 
 
 class DeviationHistogram:
-    """Accumulate counts on the model device, indexed by feature, magnitude and ratio.
+    """A joint histogram of perturbation magnitude and deviation ratio for each feature.
 
-    Magnitude bins span [0, noise_level] and ratio bins span [0, 1].
-    The last bin on each axis includes its right endpoint.
+    The magnitude and ratio bins are equally spaced over `[0, noise_level]`
+    and `[0, 1]`, respectively. Each bin includes its left endpoint, and
+    the last bin includes both endpoints. Separate counts record cases
+    with a zero bound and cases with a ratio above one.
     """
 
     def __init__(
@@ -269,7 +280,11 @@ class DeviationHistogram:
         )
 
     def update(self, feature, actual, bound, magnitude):
-        """Flatten bin pairs into integer indices for a single bincount per feature."""
+        """Add one batch of perturbations for a single feature.
+
+        Flattening the two bin indices lets us count all pairs with one
+        call to `torch.bincount`.
+        """
         counts = self.counts[feature]
         bins, columns = counts.shape
         ratio_bins = columns - 2
@@ -284,7 +299,12 @@ class DeviationHistogram:
         self.max_ratios[feature].scatter_reduce_(0, row, ratio, reduce="amax")
 
     def to_frame(self, matrix_norms):
-        """Store one vector of ratio counts per magnitude bin and mark undefined maxima as NaN."""
+        """Return one row per feature and perturbation magnitude bin.
+
+        `ratio_counts` contains the histogram on `[0, 1]`. The maximum
+        `max_ratio` includes ratios above one and is `NaN` if the bin
+        contains no defined ratio.
+        """
         features, bins, columns = self.counts.shape
         feature, index = np.indices((features, bins)).reshape(2, -1)
         counts = self.counts.cpu().numpy().reshape(-1, columns)
@@ -314,7 +334,11 @@ def validate_results(
     ratio_bins: int = RATIO_BINS,
     perturbation_seed: int = PERTURBATION_SEED,
 ) -> None:
-    """Check the run grid and conservation of test observations."""
+    """Check the requested fits, perturbation settings and histogram counts.
+
+    The counts must account for the same number of test events for every
+    feature and model, including undefined ratios and ratios above one.
+    """
     expected = dict(
         perturbation_seed=perturbation_seed,
         noise_level=noise_level,
@@ -346,7 +370,7 @@ def validate_results(
 
 
 def _check_bin_counts(results: pd.DataFrame, ratio_bins: int) -> None:
-    """Every perturbation falls in a ratio bin or one of the two exception columns."""
+    """Check that the bins, zero bounds and ratios above one account for every perturbation."""
     ratios = np.stack(results.ratio_counts.to_numpy())
     if ratios.shape != (len(results), ratio_bins):
         raise ValueError("unexpected number of ratio bins")
@@ -366,7 +390,7 @@ def _check_bin_counts(results: pd.DataFrame, ratio_bins: int) -> None:
 
 
 def _check_feature_totals(results: pd.DataFrame) -> None:
-    """Every feature of every fitted model sees the same number of test events."""
+    """Check the matrix norms and the number of test events across all magnitude bins."""
     features = results.groupby(_FEATURE_COLUMNS, sort=False)
     norms = results.feature_matrix_norm
     if (

@@ -1,9 +1,12 @@
-"""Construct seeded scalar functions on an interval or a square.
+"""Random target functions on an interval or a square.
 
-make_target selects the family and returns a NumPy callable. The 1D
-constructors interpolate sampled values or slopes. The 2D monotone
-families use different constructions depending on whether one or both
-coordinates must preserve order.
+The target family specifies which shape constraints hold by construction.
+For example, a surface that is monotone in its second coordinate can still
+vary freely in the first. This lets us test how well a model approximates
+a function when only some inputs have a known monotone effect.
+
+The random draws take place when we construct the function. Evaluating
+it at new points does not resample its coefficients.
 """
 
 from collections.abc import Callable
@@ -20,7 +23,12 @@ type TargetKind = Literal["general", "monotone", "monotone-both", "convex"]
 
 @dataclass(frozen=True)
 class TargetSpec:
-    """Fix the function independently of the examples used to fit it."""
+    """The family, complexity, domain and random seed of a target function.
+
+    `complexity` specifies the number of grid points per axis. For
+    `"monotone-both"` it specifies the number of B-spline coefficients
+    per axis instead. Each coordinate ranges from `lower` to `upper`.
+    """
 
     kind: TargetKind
     complexity: int
@@ -30,7 +38,16 @@ class TargetSpec:
 
 
 def make_target(spec: TargetSpec, *, input_dim: int = 1) -> ArrayTarget:
-    """Build the same function for every model evaluated on this specification."""
+    """Construct the target function specified by `spec`.
+
+    The returned function maps a NumPy array of shape `(n, input_dim)`
+    to an array of shape `(n,)`, with one value per input point.
+
+    For curves (`input_dim=1`), the available families are `"general"`,
+    `"monotone"` and `"convex"`. For surfaces (`input_dim=2`), `"general"`
+    leaves the shape unrestricted, `"monotone"` constrains only the second
+    coordinate and `"monotone-both"` constrains both coordinates.
+    """
     factories = {
         (1, "general"): random_general_1d,
         (1, "monotone"): random_monotone_1d,
@@ -58,7 +75,7 @@ def random_general_1d(
     upper: float = 4.0,
     rng: np.random.Generator | None = None,
 ) -> ArrayTarget:
-    """Interpolate independent Gaussian values with a natural cubic spline."""
+    """Return a natural cubic spline through independent Gaussian values on a uniform grid."""
     if rng is None:
         rng = np.random.default_rng(42)
 
@@ -75,7 +92,12 @@ def random_monotone_1d(
     upper: float = 4.0,
     rng: np.random.Generator | None = None,
 ) -> ArrayTarget:
-    """Use shape-preserving interpolation between cumulative positive increments."""
+    """Return an increasing curve through `complexity` equally spaced grid points.
+
+    We take cumulative sums of independent lognormal increments and
+    standardize the resulting values. Piecewise cubic Hermite interpolation
+    (PCHIP) preserves monotonicity between the grid points.
+    """
     if rng is None:
         rng = np.random.default_rng(42)
 
@@ -93,7 +115,11 @@ def random_convex_1d(
     upper: float = 4.0,
     rng: np.random.Generator | None = None,
 ) -> ArrayTarget:
-    """Interpolate linearly between knots with successively increasing slopes."""
+    """Return a convex, piecewise linear function on a uniform grid.
+
+    We generate increasing slopes by taking cumulative sums of positive
+    lognormal increments.
+    """
     if rng is None:
         rng = np.random.default_rng(42)
 
@@ -107,7 +133,7 @@ def random_convex_1d(
 
 
 def _eval_1d(spline: Callable[[np.ndarray], np.ndarray], x_np: np.ndarray) -> np.ndarray:
-    """Pass scalar coordinates to SciPy and restore the leading dimensions of the batch."""
+    """Evaluate a univariate spline and restore the batch shape of the input."""
     x = np.asarray(x_np, dtype=float)
     y = np.asarray(spline(x.reshape(-1)), dtype=float)
     if x.ndim > 0 and x.shape[-1] == 1:
@@ -122,7 +148,11 @@ def random_general_2d(
     upper: float = 4.0,
     rng: np.random.Generator | None = None,
 ) -> ArrayTarget:
-    """Interpolate a square grid of Gaussian draws, using cubic cells when possible."""
+    """Return a surface that interpolates independent Gaussian values on a square grid.
+
+    We use cubic interpolation when there are at least four points on
+    each axis and linear interpolation on coarser grids.
+    """
     if rng is None:
         rng = np.random.default_rng(42)
 
@@ -139,36 +169,25 @@ def random_monotone_2d(
     upper: float = 4.0,
     rng: np.random.Generator | None = None,
 ) -> ArrayTarget:
-    """Build a random target monotone in its second coordinate.
+    """Return a surface that is nondecreasing in its second coordinate.
 
-    Let κ₀ < ⋯ < κₘ₋₁ be the shared grid, and let pᵢ be the PCHIP
-    interpolant through a positive affine standardization of row i of
+    At each grid point κᵢ along the first axis, we construct an increasing
+    curve pᵢ along the second axis. We use cumulative sums of independent
+    lognormal increments and standardize the grid with a single mean and
+    standard deviation. Piecewise cubic Hermite interpolation (PCHIP)
+    preserves monotonicity within each slice.
 
-        Yᵢⱼ = Σₗ₌₀ʲ exp(Zᵢₗ),    Zᵢₗ ∼ N(0, 1).
-
-    Each pᵢ is nondecreasing. For x₁ ∈ [κᵢ, κᵢ₊₁], set
+    To preserve monotonicity between slices, we interpolate with weights
+    that depend only on x₁. For κᵢ ≤ x₁ ≤ κᵢ₊₁, we set
 
         t = (x₁ − κᵢ) / (κᵢ₊₁ − κᵢ),
         w(t) = 6t⁵ − 15t⁴ + 10t³,
         f(x₁, x₂) = (1 − w(t))pᵢ(x₂) + w(t)pᵢ₊₁(x₂).
 
-    The quintic is the unique lowest-degree polynomial satisfying
-
-        w(0) = 0,  w(1) = 1,
-        w′(0) = w′(1) = w″(0) = w″(1) = 0.
-
-    Its endpoint values select the two rows, while its vanishing first and
-    second derivatives make adjacent x₁ cells meet C²-smoothly. Its range is
-    also contained in [0, 1], which makes the blend convex.
-
-    Since 0 ≤ w(t) ≤ 1, for x₂′ ≥ x₂,
-
-        f(x₁, x₂′) − f(x₁, x₂)
-        = (1 − w)[pᵢ(x₂′) − pᵢ(x₂)]
-          + w[pᵢ₊₁(x₂′) − pᵢ₊₁(x₂)] ≥ 0.
-
-    Thus each vertical slice stays monotone and C¹ in x₂. We can blend
-    adjacent rows directly without fitting a second spline across x₁.
+    Since w′(t) = 30t²(1 − t)² ≥ 0, w increases from 0 to 1. For fixed
+    x₁ the result is therefore a convex combination of increasing functions
+    of x₂. The first two derivatives of w vanish at both endpoints, so the
+    surface is C² in x₁ and inherits C¹ continuity in x₂ from PCHIP.
     """
     if rng is None:
         rng = np.random.default_rng(42)
@@ -203,21 +222,24 @@ def random_monotone_both_2d(
     upper: float = 4.0,
     rng: np.random.Generator | None = None,
 ) -> ArrayTarget:
-    """Build a C2 tensor-product cubic B-spline increasing in both inputs.
+    """Return a tensor-product cubic B-spline that increases in both coordinates.
 
-    ``complexity >= 4`` is the number of B-spline coefficients per axis.
-    The knot vectors are clamped, with uniformly spaced simple interior knots.
-    The first row and column accumulate positive lognormal increments.
-    Inside the grid, C[i, j] = max(C[i-1, j], C[i, j-1]) + increment.
-    A global positive affine standardization preserves these inequalities.
+    We use a sufficient condition for monotonicity of a B-spline. Each
+    partial derivative is a linear combination of adjacent coefficient
+    differences along the corresponding axis, with nonnegative weights.
+    It therefore suffices to make the coefficients increase along every
+    row and column.
 
-    Each partial derivative is a nonnegative weighted sum of coefficient
-    differences along its axis, guaranteeing monotonicity on [lower, upper]^2.
-    The maximum in the recurrence allows mixed coefficient differences of
-    either sign. The resulting surfaces need not be supermodular.
+    Starting at zero, we accumulate lognormal increments along the first
+    row and column. At each interior position we add a fresh increment to
+    the larger of the coefficients immediately above and to the left.
+    This preserves both orderings while allowing the mixed partial
+    derivative to take either sign.
 
-    Inputs have shape (..., 2). Outputs preserve the leading shape and are
-    NaN outside the domain.
+    `complexity` specifies the number of coefficients per axis and must
+    be at least four. We use clamped cubic splines with simple, equally
+    spaced interior knots for C² continuity. The function returns `NaN`
+    outside the square.
     """
     if complexity < 4:
         raise ValueError("cubic B-splines require complexity >= 4")
@@ -248,7 +270,7 @@ def random_monotone_both_2d(
 
 
 def _standardize(values: np.ndarray) -> np.ndarray:
-    """Apply one positive affine rescaling to preserve order across the whole grid."""
+    """Center and scale the entire grid with a single mean and standard deviation."""
     std = values.std()
     if std == 0:
         return values - values.mean()

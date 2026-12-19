@@ -1,4 +1,9 @@
-"""Follow a validation choice from a checkpoint to a retrained trajectory and a curve."""
+"""Tests of learning rate selection and retraining for HIGGS and Criteo.
+
+The examples include checkpoints that select the same rate, so we can
+verify that one training run supplies several test scores without reading
+the test set during tuning.
+"""
 
 from itertools import product
 
@@ -52,7 +57,7 @@ def test_evaluation_runs_coalesce_checkpoints_with_the_same_learning_rate():
 
 
 def _tuning() -> pd.DataFrame:
-    """The lower rate ties at 10, fails at 20 and wins at 30."""
+    """The smaller rate ties after 10 examples, fails after 20 and wins after 30."""
     scores = {
         10: {0.01: (0.4, 0.4), 0.1: (0.3, 0.5)},
         20: {0.01: (np.nan, np.inf), 0.1: (0.2, 0.3)},
@@ -80,7 +85,7 @@ def test_scaling_reads_only_the_requested_split_and_checkpoints(phase, sizes):
 
 
 class _RecordingTask:
-    """Count training examples consumed before each split is read."""
+    """A task that records how many examples the model has seen at each evaluation."""
 
     def __init__(self):
         self.batch = (torch.zeros(1, 1),), torch.zeros(1, 1)
@@ -185,7 +190,7 @@ def _validate(raw: pd.DataFrame) -> pd.DataFrame:
 
 @pytest.fixture
 def complete_raw() -> pd.DataFrame:
-    """The lower rate wins at both budgets. Evaluation scores 1 and 3 have median 2."""
+    """The smaller rate wins at both checkpoints. The two test scores, 1 and 3, have median 2."""
     rows = []
     for spec, size in product(SPECS, TRAIN_SIZES):
         common = dict(train_pool_size=20, model=spec.variant, dim=spec.dim, train_size=size)

@@ -1,21 +1,20 @@
-"""Estimate the probability of exceeding a rainfall depth at a new station.
+"""Estimating rainfall exceedance probabilities at unseen weather stations.
 
-Run python -m paper.datasets.rainfall.prepare to build annual_maxima.parquet.
-Each row gives the maximum depth in mm for one Canadian station, year and
-duration. For example, a 32 mm maximum over 60 minutes gives a positive
-label at 32 mm and a negative label at 64 mm.
+Each observation gives the annual maximum rainfall depth for one Canadian
+station, year and duration. A one-hour maximum of 32 mm gives a positive
+label at a threshold of 32 mm and a negative label at 64 mm. We count
+equality as an exceedance.
 
-StationSplit reserves roughly 15% of stations each for validation and
-test. prepare_task draws nested subsets of the remaining stations. It
-standardizes three location coordinates, elevation, year and log duration
-using only observations from the chosen training stations.
+The probability of reaching a threshold h should be nondecreasing in
+duration and nonincreasing in h. We therefore use log duration and
+−log(h) as the last two inputs, so both constraints require a
+nondecreasing response. The other inputs are the station's location
+and elevation, and the year of observation.
 
-RainfallTask draws a fresh threshold h log-uniformly from 1 to 256 mm for
-each example. Its seventh input is standardized −log(h). An increasing
-constraint on the last two inputs then favors higher probabilities for
-longer durations and lower probabilities for higher thresholds. QueryGrid
-uses the same 17 thresholds for every held-out row so we can test both
-relationships directly.
+`python -m paper.datasets.rainfall.prepare` creates `annual_maxima.parquet`
+from records covering nine durations between five minutes and 24 hours.
+To evaluate generalization to new locations, `StationSplit` reserves
+about 15% of stations for validation and another 15% for testing.
 """
 
 from pathlib import Path

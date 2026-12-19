@@ -1,10 +1,13 @@
-"""Compare dense classifiers on the same stream of standardized HIGGS events.
+"""HIGGS learning curves at comparable parameter counts.
 
-The linear baseline has one capacity. Each spectral matrix dimension sets
-a parameter budget for one-, two- and three-hidden-layer MLPs. The summary
-includes their actual counts because hidden widths must be integers.
+For each spectral neuron we choose the widths of multilayer perceptrons
+with one, two and three hidden layers to match its parameter count as
+closely as possible. For example, a 3 × 3 symmetric matrix has six free
+entries. With 28 inputs and an intercept the spectral neuron therefore
+has 29 × 6 = 174 parameters. A linear classifier serves as a common
+baseline.
 
-Inspect the models in a profile without opening the dataset.
+The profile specifies the matrix dimensions to compare.
 
 >>> from paper.experiments.higgs_scaling import HiggsModelSpec, PROFILES
 >>> spectral = HiggsModelSpec.grid(PROFILES["small"], variant="spectral")
@@ -59,7 +62,12 @@ def run_profile(
     progress: bool = False,
     progress_file: TextIO | None = None,
 ) -> pd.DataFrame:
-    """Prepare the corpus and all data orders once before distributing trajectories."""
+    """Train and evaluate the HIGGS classifiers in `profile`.
+
+    We prepare the row permutations once so all runs with the same data
+    seed use identical minibatches. Supplying `variant` restricts both
+    tuning and evaluation to the specified classifier family.
+    """
     specs = HiggsModelSpec.grid(profile, variant)
     corpus = prepare_corpus(
         raw_path,
@@ -84,7 +92,7 @@ def run_profile(
 def prepare_run(
     run: Run[HiggsModelSpec], *, corpus: HiggsCorpus, batch_size: int
 ) -> tuple[HiggsTask, nn.Module]:
-    """Recreate a trajectory from its data seed and initialization seed."""
+    """Return the training task and the initialized model for a reproducible HIGGS run."""
     task = HiggsTask(corpus, run.data_seed, batch_size)
     model = make_seeded_model(run.model_spec.make_model, seed=run.init_seed)
     return task, model
@@ -93,7 +101,7 @@ def prepare_run(
 def summarize_results(
     raw: pd.DataFrame, profile: Profile, variant: str | None = None
 ) -> pd.DataFrame:
-    """Join test score quantiles to the actual widths and parameter counts."""
+    """Return test score quantiles with the actual layer widths and parameter counts."""
     specs = HiggsModelSpec.grid(profile, variant)
     summary = scaling.summarize_results(raw, profile, specs)
     capacities = pd.DataFrame(spec.capacity for spec in specs)
@@ -101,7 +109,12 @@ def summarize_results(
 
 
 class HiggsModelSpec(scaling.ModelSpec):
-    """Use dim as the spectral dimension or as the reference size for an MLP."""
+    """A HIGGS classifier and the spectral dimension used to determine its size.
+
+    For example, `HiggsModelSpec("mlp-2", 3)` selects two hidden layers
+    of width five. With 28 input features this gives 181 parameters,
+    the closest match to the spectral neuron's 174 at dimension three.
+    """
 
     scaled = (*_MLP_DEPTHS, "spectral")
 

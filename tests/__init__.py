@@ -1,1 +1,1 @@
-"""Tests grouped by the corresponding paper package."""
+"""Tests organized by subpackage of `paper`."""

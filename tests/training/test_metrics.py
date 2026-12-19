@@ -1,4 +1,4 @@
-"""Evaluation must preserve model state and weight every example equally."""
+"""Evaluation must preserve each module's training mode and weight every observation equally."""
 
 import pytest
 import torch

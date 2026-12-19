@@ -1,9 +1,8 @@
-"""Share HIGGS and Criteo data between experiment workers.
+"""Shared storage for HIGGS and Criteo.
 
-A corpus directory holds one flat binary file per array and a metadata
-file. Dataset-specific readers supply the dtype and field count. A
-worker needs only the directory and split boundaries to open the rows
-it will use.
+We parse the source file once and save the labels and features in binary
+arrays in the original row order. Training processes can then use memory
+mapping to share the data while reading different minibatches.
 """
 
 import json
@@ -25,7 +24,12 @@ LABELS_FILE = "labels.dat"
 
 
 class Corpus:
-    """A fixed row order with exclusive boundaries train_stop and val_stop."""
+    """A dataset with consecutive rows for training, validation and testing.
+
+    The slices `[:train_stop]`, `[train_stop:val_stop]` and `[val_stop:]`
+    select the three sets in that order. The same boundaries apply to
+    the labels and to every array of features.
+    """
 
     cache_dir: Path
     rows: int
@@ -41,23 +45,29 @@ class Corpus:
         )
 
     def shuffled_epochs(self, seed: int) -> ShuffledEpochs:
-        """Reuse the same training order for all models with this data seed."""
+        """Return the sequence of training row permutations determined by `seed`."""
         return ShuffledEpochs(self.cache_dir, self.train_stop, seed)
 
 
 def default_cache_dir(raw_path: Path) -> Path:
-    """Keep the disposable arrays in a directory beside the source."""
+    """Return the directory next to the source file where we cache its arrays."""
     return raw_path.with_name(f".{raw_path.name}.cache")
 
 
 def open_dataset_file(path: Path):
-    """Stream a headerless source, decompressing Zstandard files as needed."""
+    """Open a plain or Zstandard-compressed data file for sequential reading."""
     return zstd.open(path, "rb") if path.suffix == ".zstd" else path.open("rb")
 
 
 @contextmanager
 def write_corpus(directory: Path, *names: str):
-    """Publish the metadata last so a failed parse never looks like a complete cache."""
+    """Open one binary file per array and collect the dataset metadata.
+
+    The context manager yields the files in the order given by `names`,
+    followed by a dictionary for the caller to populate. On successful
+    exit it moves `metadata.json` into `directory` last, so its presence
+    signals that all the arrays are available.
+    """
     with TemporaryDirectory(prefix=".corpus-", dir=directory) as tmp:
         paths = [Path(tmp) / name for name in names]
         metadata = {}
@@ -77,7 +87,7 @@ def read_metadata(directory: Path) -> dict:
 
 @dataclass(frozen=True)
 class Progress:
-    """Route cache hits, row counts and per-field progress to the same stream."""
+    """Optional progress reports for reading, preprocessing and reusing cached data."""
 
     enabled: bool
     file: TextIO | None = None

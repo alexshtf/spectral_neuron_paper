@@ -1,4 +1,4 @@
-"""Check which targets can share a plot, then how the models and noise levels are displayed."""
+"""Synthetic learning curves must distinguish the target family, model and training noise level."""
 
 import pandas as pd
 import pytest
@@ -124,7 +124,7 @@ def _summary(
     budgets=(32, 64),
     noise_levels=(0.0,),
 ):
-    """Give each model a distinct curve so a mistaken grouping is visible."""
+    """Give each model a distinct curve so that combining the models would change the plot."""
     grid = pd.MultiIndex.from_product(
         [targets, noise_levels, complexities, dims, models, budgets],
         names=["target_kind", "noise_std", "complexity", "dim", "model", "train_size"],

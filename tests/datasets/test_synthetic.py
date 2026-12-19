@@ -1,4 +1,4 @@
-"""The test set covers a fixed grid while training draws a reproducible stream."""
+"""Synthetic tasks use a fixed test grid and reproducible training samples."""
 
 import numpy as np
 import pytest

@@ -1,4 +1,4 @@
-"""Prepare Canadian annual maximum rainfall depths from ECCC's IDF archive."""
+"""Extract annual rainfall maxima from Environment and Climate Change Canada's station records."""
 
 import argparse
 from io import BytesIO
@@ -26,7 +26,7 @@ CITATION = """@misc{eccc2025idf,
 
 
 def prepare(directory: Path) -> None:
-    """Cache the ECCC archive and write cleaned annual maxima with the dataset citation."""
+    """Save the original archive, the cleaned measurements and their citation in `directory`."""
     archive = download_zip(directory / "raw" / ARCHIVE, lambda: f"{SOURCE}/{ARCHIVE}")
     data = read_rainfall(archive)
     output = directory / DEFAULT_DATA.name
@@ -36,10 +36,11 @@ def prepare(directory: Path) -> None:
 
 
 def read_rainfall(path: Path) -> pd.DataFrame:
-    """Join regional tables to the station index and keep one row per observed duration.
+    """Join the annual maxima to the station index and return one row per observed duration.
 
-    A station-year can have measurements for only some durations. Reshaping
-    before filtering preserves every available maximum.
+    A station can report an hourly maximum but lack a five-minute maximum
+    for the same year. We therefore reshape the table to long format before
+    dropping missing observations.
     """
     stations = None
     regions = []
@@ -70,7 +71,12 @@ def read_rainfall(path: Path) -> pd.DataFrame:
 
 
 def station_locations(archive: ZipFile) -> pd.DataFrame:
-    """Map latitude and longitude to the unit sphere so nearby locations stay close."""
+    """Return station coordinates and elevations indexed by station ID.
+
+    We use Cartesian coordinates on the unit sphere so that distances
+    between nearby stations reflect their geographic separation even
+    at high latitudes.
+    """
     log = next(name for name in archive.namelist() if name.endswith("_log_included.txt"))
     # The station index repeats one location with two different record lengths.
     stations = pd.read_csv(
@@ -91,7 +97,11 @@ def station_locations(archive: ZipFile) -> pd.DataFrame:
 
 
 def annual_maxima(archive: ZipFile) -> pd.DataFrame:
-    """Extract Table 1 from each station file, retaining the nine duration columns."""
+    """Extract Table 1 from each station report in a regional archive.
+
+    The nine duration columns contain annual maximum depths in millimeters.
+    The summary statistics and list of exceptional storms are excluded.
+    """
     rows = []
     for name in archive.namelist():
         if not name.endswith(".txt"):

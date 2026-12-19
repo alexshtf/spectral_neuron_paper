@@ -1,12 +1,12 @@
-"""Measure the value of additional training days or stations.
+"""Sample efficiency of monotone models for solar power and rainfall.
 
-For each data seed, smaller subsets are prefixes of the same shuffled pool.
-The number of observations per day or station varies, so each row records
-both the subset size and the number of training rows it produced.
+For each data seed we draw nested subsets of operating days or weather
+stations. We train a new model at each sample size and use validation
+scores to choose the learning rate and stopping epoch.
 
-Each size gets a fresh fit with its own early stopping time. Validation
-scores first choose a learning rate per size, model and dimension. We then
-retrain on the evaluation seeds and test only the restored best models.
+The number of observations varies across days and stations. We record
+both the sample size in days or stations and the number of observations
+in `train_rows` so that we can check which fits are comparable.
 """
 
 import argparse
@@ -38,16 +38,24 @@ from paper.training import Objective, fit_until_plateau
 
 
 class Arm(StrEnum):
-    """Models compared at the same spectral dimension and similar parameter counts."""
+    """One of three models compared on the same training samples.
+
+    `SYMMETRIC` is an unconstrained spectral neuron. `GRAM` is a spectral
+    neuron constrained to be nondecreasing in the last two inputs. `SMM`
+    is a smooth min-max network with those same constraints.
+    """
 
     SYMMETRIC = "symmetric"
     GRAM = "triangular-gram"
     SMM = "smm"
 
     def make_model(self, num_features: int, dim: int) -> nn.Module:
-        """Match one SMM affine piece to each free entry of a symmetric matrix.
+        """Construct a model for the comparison at spectral dimension `dim`.
 
-        The smooth min-max model also learns a scalar inverse temperature.
+        For odd d, the smooth min-max network has d groups of (d + 1)/2
+        affine functions, one function per independent entry of a symmetric
+        d × d matrix. Its parameter count therefore exceeds that of a
+        spectral neuron by just one, the learned inverse temperature.
         """
         if self is Arm.SMM:
             if dim % 2 == 0:
@@ -62,7 +70,7 @@ class Arm(StrEnum):
 
 @dataclass(frozen=True)
 class Profile(TuningGrid):
-    """The tuning grid and how long a fit may train before validation stops it."""
+    """The settings for learning rate selection, validation frequency and early stopping."""
 
     batch_size: int = 512
     min_steps_per_check: int = 128
@@ -79,7 +87,12 @@ def run_grid(
     progress: bool,
     arms: tuple[Arm, ...] = tuple(Arm),
 ) -> pd.DataFrame:
-    """Compare all rates on the same subsets, then test the chosen rates on fresh fits."""
+    """Select a learning rate for each model, dimension and sample size, then retrain.
+
+    We compare all candidate rates on the same samples and retrain at
+    the selected rates with the evaluation seeds. The result includes
+    one row per fit from both phases.
+    """
     fit = partial(run_one, experiment=experiment, profile=profile, prepare_task=prepare_task)
     run_phase = partial(_run_phase, fit, workers=workers, progress=progress)
 
@@ -127,7 +140,11 @@ def run_one(
     profile: Profile,
     evaluation: bool,
 ) -> dict:
-    """Fit until validation stalls. Only evaluation tasks supply a test split."""
+    """Fit one model and report its best validation score and training duration.
+
+    For evaluation runs, we also measure test performance after restoring
+    the model with the lowest finite validation score.
+    """
     task, validation, test = prepare_task(
         run.size,
         seed=run.data_seed,
@@ -170,7 +187,7 @@ def run_one(
 
 @dataclass(frozen=True)
 class Run:
-    """One fit on a particular subset, including the seed for model initialization."""
+    """The model, sample size, learning rate and pair of random seeds for one fit."""
 
     size: int
     dim: int
@@ -182,7 +199,11 @@ class Run:
 
 @dataclass(frozen=True)
 class Experiment:
-    """The unit of training size, input shape and scoring rules for one dataset."""
+    """The sample size column, input dimension and scoring rules for one dataset.
+
+    The objective determines which validation score to minimize. The
+    early stopping counter resets only for improvements beyond `min_delta`.
+    """
 
     size_column: str
     num_features: int
@@ -208,7 +229,12 @@ def select_evaluations(
     *,
     arms: tuple[Arm, ...] = tuple(Arm),
 ) -> pd.DataFrame:
-    """Validate both seed grids and the validation-only choice of learning rate."""
+    """Validate the results and return the evaluation fits.
+
+    We check the constraints and parameter counts for each model, the
+    training row counts across paired fits and the learning rates selected
+    by validation.
+    """
     monotone = results.model.map({arm.value: arm.n_monotone for arm in arms})
     if not results.n_monotone.eq(monotone).all():
         raise ValueError("Inconsistent model and monotonicity constraints")
@@ -228,7 +254,7 @@ def select_evaluations(
 
 
 def profiles(full_sizes: tuple[int, ...]) -> dict[str, Profile]:
-    """Use common sanity and small grids and the dataset's own full range of sizes."""
+    """Return two short profiles and a full profile covering the sizes in `full_sizes`."""
     return {
         "sanity": Profile(
             train_sizes=(4, 8),

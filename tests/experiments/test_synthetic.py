@@ -1,4 +1,4 @@
-"""Test selection on hand-scored checkpoints before fitting the synthetic profiles."""
+"""Synthetic experiments must select both checkpoints and learning rates using validation error."""
 
 from dataclasses import replace
 from io import StringIO

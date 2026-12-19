@@ -1,12 +1,15 @@
-"""Measure HIGGS and Criteo performance as training and model capacity grow.
+"""Learning curves for HIGGS and Criteo classifiers.
 
-Here train_size counts examples processed, including repeated passes over
-the training pool. A single training trajectory can therefore supply many
-points on a curve. The dataset modules supply the task and model for a run.
+We vary the size of the model and the number of examples it processes.
+The training set itself is fixed. For example, after two passes through
+a million observations, `train_pool_size` is one million and `train_size`
+is two million.
 
-run_grid first scores all rates on validation data at every budget. It then
-retrains on the evaluation seed grid, measuring test scores only at budgets
-that selected that trajectory's rate. Both phases share one raw table.
+During tuning we measure validation log loss at several checkpoints in
+each run. We choose a learning rate separately for each model, dimension
+and checkpoint. During evaluation we train new models at those rates
+and measure test performance. When several checkpoints call for the
+same rate, a single run can supply all their test scores.
 """
 
 import argparse
@@ -63,7 +66,7 @@ RAW_COLUMNS = [
 
 @dataclass(frozen=True)
 class Profile(TuningGrid):
-    """Checkpoint budgets, capacities, rates and seeds shared by all model families."""
+    """The model sizes, learning rates, seeds, batch size and checkpoints for a comparison."""
 
     batch_size: int = 4096
 
@@ -71,7 +74,10 @@ class Profile(TuningGrid):
         validate_checkpoints(self.train_sizes, batch_size=self.batch_size)
 
     def prepare_orders(self, corpus: Corpus, *, evaluation_only: bool = False):
-        """Cache enough shuffled epochs for every worker to reach the last checkpoint."""
+        """Cache the row permutations needed to reach the last checkpoint.
+
+        With `evaluation_only=True`, omit seeds used exclusively for tuning.
+        """
         seeds = set(self.evaluation_seeds.data_seeds)
         if not evaluation_only:
             seeds.update(self.tuning_seeds.data_seeds)
@@ -91,7 +97,12 @@ def run_grid(
     progress: bool,
     progress_file: TextIO | None,
 ) -> pd.DataFrame:
-    """Tune each curve point, then retrain the selected trajectories for testing."""
+    """Tune and evaluate the requested classifiers, returning one row per checkpoint.
+
+    The `phase` column distinguishes the fits used to select learning
+    rates from the fits used for testing. Each row contains only the
+    scores measured during that phase.
+    """
     run_phase = partial(
         _run_phase,
         prepare_run=prepare_run,
@@ -116,12 +127,12 @@ def select_evaluation_runs[T: ModelSpec](
     evaluation_seeds: SeedGrid,
     specs: Sequence[T],
 ) -> tuple[Run[T], ...]:
-    """Share a trajectory across budgets that selected the same learning rate.
+    """Group checkpoints that can share a single run at a constant learning rate.
 
-    For example, if budgets 10, 20 and 30 select rates A, B and A, each
-    evaluation seed pair needs two runs. Measure A at 10 and 30 and B
-    at 20. The first 10 examples of the longer A run reproduce the fit
-    we would get by training A separately to 10.
+    Suppose validation selects 0.01, 0.03 and 0.01 after 10, 20 and 30
+    batches, respectively. For each pair of evaluation seeds we train one
+    model at 0.01 and test it after batches 10 and 30. A second model
+    trains at 0.03 and is tested only after batch 20.
     """
     models = {(spec.variant, spec.dim): spec for spec in specs}
     rates = select_learning_rates(
@@ -152,7 +163,11 @@ def _run_phase(phase, runs, *, prepare_run, workers, progress, progress_file):
 
 
 def run_one(run: Run, *, prepare_run: Callable[[Run], tuple[SplitTask, nn.Module]], phase: str):
-    """Collect one row per checkpoint, evaluating only the split for this phase."""
+    """Train a classifier at a fixed learning rate and record its scores at each checkpoint.
+
+    Tuning runs report validation log loss. Evaluation runs report
+    test log loss and the Brier score.
+    """
     task, model = prepare_run(run)
     objective = BINARY_OBJECTIVE
     if phase == "tuning":
@@ -178,7 +193,12 @@ def _report_timings(
     results: list[pd.DataFrame],
     progress_file: TextIO | None,
 ) -> None:
-    """Sum cumulative times at the last checkpoint of each trajectory."""
+    """Report the total time workers spent on training and evaluation.
+
+    The times at successive checkpoints are cumulative, so each run
+    contributes only its final reading. The sum can exceed wall-clock
+    time when several workers run in parallel.
+    """
     evaluation_prefix = "val" if phase == "tuning" else "test"
     train_seconds = sum(result["train_seconds"].iloc[-1] for result in results)
     evaluation_seconds = sum(result[f"{evaluation_prefix}_seconds"].iloc[-1] for result in results)
@@ -193,7 +213,7 @@ def _report_timings(
 
 @dataclass(frozen=True)
 class Run[T]:
-    """One initialization and data order trained at a fixed rate for one or more budgets."""
+    """One fit with a fixed learning rate, training order and initialization."""
 
     data_seed: int
     model_spec: T
@@ -204,11 +224,13 @@ class Run[T]:
 
 @dataclass(frozen=True)
 class ModelSpec:
-    """A model family and its reference spectral dimension, zero for a baseline.
+    """A classifier and the reference spectral dimension used to set its size.
 
-    Dataset subclasses list the baselines that run once and the variants
-    that scale with dimension. The same lists determine the command-line
-    choices, the models to construct and the rows expected in a saved grid.
+    For a spectral neuron, `dim` is the dimension of its coefficient
+    matrices. A multilayer perceptron matches the total parameter count
+    as closely as its integer width permits. A factorization machine
+    matches the count per feature. Linear baselines have a fixed size
+    and use `dim=0`.
     """
 
     variant: str
@@ -219,7 +241,11 @@ class ModelSpec:
 
     @classmethod
     def grid(cls, profile: Profile, variant: str | None = None) -> list[Self]:
-        """Include each baseline once and compare the other models at each capacity."""
+        """Return model specifications for a complete comparison or a single `variant`.
+
+        Each linear baseline appears once. Each other model appears at
+        every reference dimension in the profile.
+        """
         specs = [cls(name) for name in cls.baselines]
         specs.extend(cls(name, dim) for dim, name in product(profile.dims, cls.scaled))
         if variant is None:
@@ -242,7 +268,7 @@ class ModelSpec:
 def summarize_results(
     raw: pd.DataFrame, profile: Profile, specs: Sequence[ModelSpec]
 ) -> pd.DataFrame:
-    """Aggregate test scores over evaluation seeds at each budget and capacity."""
+    """Return the median and quartiles of the test scores across evaluation runs."""
     return summarize_quantiles(
         select_evaluations(raw, profile, specs),
         group_columns=["train_pool_size", *CURVE_COLUMNS, "selected_lr"],
@@ -253,7 +279,12 @@ def summarize_results(
 def select_evaluations(
     raw: pd.DataFrame, profile: Profile, specs: Sequence[ModelSpec]
 ) -> pd.DataFrame:
-    """Check the two seed grids and the validation-only choice of learning rate."""
+    """Validate the scaling table and return the evaluation fits.
+
+    All runs must use the same training pool size. Validation scores
+    belong to tuning runs, and evaluation runs must use the learning
+    rates selected from those scores.
+    """
     if list(raw) != RAW_COLUMNS:
         raise ValueError("incompatible scaling result schema")
     if raw.train_pool_size.nunique(dropna=False) != 1:

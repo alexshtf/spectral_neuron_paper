@@ -1,4 +1,8 @@
-"""Check seeded target families on grids where their shape properties are visible."""
+"""Tests of reproducibility and shape constraints for synthetic targets.
+
+Evaluating between grid points lets us check that interpolation preserves
+the required properties of each curve or surface.
+"""
 
 import numpy as np
 import pytest

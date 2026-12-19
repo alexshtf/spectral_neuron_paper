@@ -1,4 +1,9 @@
-"""From an individual coefficient matrix to saved sensitivity histograms for a full profile."""
+"""Tests of the HIGGS sensitivity calculation and the resulting histograms.
+
+For a 1 × 1 matrix, every change with a nonzero bound attains the bound.
+For larger matrices we compare the recorded change with a direct model
+evaluation and check that every test event is counted.
+"""
 
 from itertools import product
 from math import sqrt
@@ -285,7 +290,7 @@ def test_histograms_round_trip_through_parquet(tiny_run, tmp_path):
 
 @pytest.fixture(scope="module")
 def tiny_run(tmp_path_factory):
-    """Retrain from the supplied scaling table and share the resulting histograms."""
+    """Retrain the models once and share their histograms among the validation tests."""
     directory = tmp_path_factory.mktemp("higgs-robustness")
     raw_path = directory / "HIGGS.csv"
     _write_tiny_higgs(raw_path)
@@ -314,7 +319,11 @@ def _profile() -> Profile:
 
 
 def _scaling_results(profile: Profile) -> pd.DataFrame:
-    """Give each dimension a different winner and swap the winners at the final budget."""
+    """Construct a comparison in which the selected rate depends on both dimension and budget.
+
+    The rates for the two dimensions switch at the last checkpoint, so
+    using the earlier checkpoint would select the wrong rate for both.
+    """
     selected_lrs = {
         (1, 4): 1e-2,
         (1, 8): 1e-1,
