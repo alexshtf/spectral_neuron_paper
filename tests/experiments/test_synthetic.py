@@ -18,7 +18,6 @@ from paper.experiments.synthetic import (
     summarize_results,
     validate_raw,
 )
-from paper.experiments.univariate import run_profile as run_univariate
 from paper.models import SpectralNeuron, make_seeded_model
 
 _EXPECTED_FIT_PAIRS = {
@@ -159,7 +158,6 @@ def test_monotone_model_trains_with_finite_gradients_and_metrics():
 
 
 def test_profile_reports_progress(capsys):
-
     _run_tiny_profile(progress=True)
 
     output = capsys.readouterr().err
@@ -193,17 +191,17 @@ def test_cli_profiles_construct_expected_models_and_produce_valid_logs(
     def record(*args, **kwargs):
         model = make_model(*args, **kwargs)
         assert isinstance(model, SpectralNeuron)
-        constructed.append(model.n_monotone)
+        constructed.append((model.num_features, model.n_monotone))
         return model
 
     monkeypatch.setattr(synthetic, "SpectralNeuron", record)
-    profile = replace(_tiny_profile(), fits=experiment.PROFILES["full"].fits)
+    profile = replace(_tiny_profile(), input_dim=experiment.PROFILES["sanity"].input_dim)
     monkeypatch.setattr(experiment, "PROFILES", {"tiny": profile})
     output = tmp_path / "results.parquet"
     experiment.main(["--profile", "tiny", "--quiet", "--out", str(output)])
     raw = pd.read_parquet(output)
     assert not summarize_results(raw, profile).empty
-    assert sorted(constructed) == [0, 0, 1]
+    assert sorted(constructed) == [(profile.input_dim, n) for n in (0, 0, 1)]
     assert set(raw.model) == {"symmetric", "triangular-gram"}
     assert raw.groupby(["target_kind", "model"]).size().eq(2).all()
     assert raw["n_monotone"].eq(raw["model"].eq("triangular-gram").astype(int)).all()
@@ -224,17 +222,14 @@ def _run_tiny_profile(
     workers: int = 1,
     progress: bool = False,
 ) -> pd.DataFrame:
-    return run_univariate(
-        _tiny_profile(),
-        val_size=16,
-        test_size=16,
-        workers=workers,
-        progress=progress,
-    )
+    return univariate.run_profile(_tiny_profile(), workers=workers, progress=progress)
 
 
 def _tiny_profile() -> Profile:
     return Profile(
+        input_dim=1,
+        val_size=16,
+        test_size=16,
         complexities=(3,),
         target_seeds=range(1),
         init_seeds=range(1),

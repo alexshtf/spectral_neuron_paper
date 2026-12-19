@@ -6,19 +6,19 @@ matrices to be positive semidefinite, so increasing either input cannot
 decrease the prediction.
 """
 
-from functools import partial
+from paper.experiments import experiment_parser, run_cli
+from paper.experiments.synthetic import FitSpec, run_profile, standard_profiles
 
-from paper.experiments import synthetic
-
-PROFILES = synthetic.standard_profiles(
-    (5, 9, 13),
-    fits=(synthetic.FitSpec("monotone-both", 0), synthetic.FitSpec("monotone-both", 2)),
+PROFILES = standard_profiles(
+    input_dim=2,
+    complexities=(5, 9, 13),
+    fits=(FitSpec("monotone-both", 0), FitSpec("monotone-both", 2)),
 )
-run_profile = partial(synthetic.run_profile, input_dim=2)
 
 
 def main(argv: list[str] | None = None) -> None:
-    synthetic.run_cli("bivariate_monotone_both", PROFILES, run_profile, argv=argv)
+    args = experiment_parser(PROFILES).parse_args(argv)
+    run_cli("bivariate_monotone_both", PROFILES, run_profile, args)
 
 
 if __name__ == "__main__":

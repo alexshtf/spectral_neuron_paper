@@ -12,7 +12,7 @@ from pathlib import Path
 import pandas as pd
 
 from paper.datasets.rainfall import DEFAULT_DATA, NUM_FEATURES, StationSplit, prepare_task
-from paper.experiments import result_path, sample_efficiency, write_results
+from paper.experiments import run_cli, sample_efficiency
 from paper.experiments.sample_efficiency import Arm, Profile
 from paper.training import BINARY_OBJECTIVE
 
@@ -30,15 +30,14 @@ def main(argv: list[str] | None = None) -> None:
     parser = sample_efficiency.cli_parser(PROFILES, DEFAULT_DATA)
     parser.add_argument("--reuse-spectral", type=Path, help="Saved two-arm rainfall run")
     args = parser.parse_args(argv)
-    results = run_profile(
-        PROFILES[args.profile],
+    run_cli(
+        "rainfall",
+        PROFILES,
+        run_profile,
+        args,
         data=args.data.expanduser(),
         reuse_spectral=args.reuse_spectral,
-        workers=args.workers,
-        progress=not args.quiet,
     )
-    out = args.out or result_path("rainfall", args.profile, directory=args.out_dir)
-    write_results(results, out)
 
 
 def run_profile(

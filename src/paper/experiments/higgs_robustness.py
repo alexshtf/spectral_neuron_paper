@@ -37,13 +37,17 @@ from paper.datasets.higgs import (
 from paper.experiments import (
     DEFAULT_RUNS_DIR,
     Run,
-    experiment_parser,
     result_path,
     worker_pool,
     write_results,
 )
-from paper.experiments.higgs_scaling import PROFILES, HiggsModelSpec, prepare_run
-from paper.experiments.scaling import Profile, select_evaluations, train_classifier
+from paper.experiments.higgs_scaling import (
+    DEFAULT_CHUNK_SIZE,
+    PROFILES,
+    HiggsModelSpec,
+    prepare_run,
+)
+from paper.experiments.scaling import Profile, corpus_parser, select_evaluations, train_classifier
 from paper.experiments.tuning import check_grid
 from paper.models import SpectralNeuron
 from paper.training import Batch, evaluating
@@ -135,7 +139,7 @@ def run_profile(
     raw_path: Path,
     cache_dir: Path,
     layout: HiggsLayout = OFFICIAL_LAYOUT,
-    chunk_size: int = 250_000,
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
     workers: int = 1,
     perturbations: Perturbations = Perturbations(),
     progress: bool = False,
@@ -338,17 +342,14 @@ def _check_feature_totals(results: pd.DataFrame) -> None:
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    parser = experiment_parser(PROFILES)
-    parser.add_argument("--data", type=Path, required=True, help="Headerless HIGGS CSV.")
-    parser.add_argument("--scaling-results", type=Path, default=None)
-    parser.add_argument("--cache-dir", type=Path, default=None)
+    parser = corpus_parser(PROFILES, DEFAULT_CHUNK_SIZE)
+    parser.add_argument("--scaling-results", type=Path)
     parser.add_argument(
         "--noise-level",
         type=float,
         default=Perturbations.noise_level,
         help="Maximum absolute perturbation in standardized feature units.",
     )
-    parser.add_argument("--chunk-size", type=int, default=250_000)
     return parser
 
 

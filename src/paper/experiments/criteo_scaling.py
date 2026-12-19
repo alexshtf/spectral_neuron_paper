@@ -52,9 +52,12 @@ class Profile(scaling.Profile):
     min_count: int = 10
 
 
+DEFAULT_CHUNK_SIZE = 1_000_000
+
+
 def main(argv: list[str] | None = None) -> None:
     args = build_arg_parser().parse_args(argv)
-    scaling.run_cli("criteo_scaling", args, PROFILES, run_profile)
+    scaling.run_cli("criteo_scaling", PROFILES, run_profile, args)
 
 
 def run_profile(
@@ -62,7 +65,7 @@ def run_profile(
     *,
     raw_path: Path,
     cache_dir: Path,
-    chunk_size: int = 1_000_000,
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
     workers: int = 1,
     variant: str | None = None,
     progress: bool = False,
@@ -184,7 +187,7 @@ PROFILES: dict[str, Profile] = {
 }
 
 VARIANTS = CriteoModelSpec.variants()
-build_arg_parser = partial(scaling.build_arg_parser, PROFILES, VARIANTS, 1_000_000)
+build_arg_parser = partial(scaling.build_arg_parser, PROFILES, VARIANTS, DEFAULT_CHUNK_SIZE)
 
 
 if __name__ == "__main__":

@@ -5,16 +5,15 @@ also fit a monotone model to the same sample to measure the effect of
 imposing a known shape constraint.
 """
 
-from functools import partial
+from paper.experiments import experiment_parser, run_cli
+from paper.experiments.synthetic import run_profile, standard_profiles
 
-from paper.experiments import synthetic
-
-PROFILES = synthetic.standard_profiles((5, 10, 20))
-run_profile = partial(synthetic.run_profile, input_dim=1)
+PROFILES = standard_profiles(input_dim=1, complexities=(5, 10, 20))
 
 
 def main(argv: list[str] | None = None) -> None:
-    synthetic.run_cli("univariate", PROFILES, run_profile, argv=argv)
+    args = experiment_parser(PROFILES).parse_args(argv)
+    run_cli("univariate", PROFILES, run_profile, args)
 
 
 if __name__ == "__main__":

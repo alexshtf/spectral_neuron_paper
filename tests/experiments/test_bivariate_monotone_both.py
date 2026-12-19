@@ -18,7 +18,7 @@ def test_profile_fits_both_monotone_features_and_reports_progress(monkeypatch, c
 
     monkeypatch.setattr(synthetic, "SpectralNeuron", record)
     profile = _tiny_profile()
-    raw = bivariate_monotone_both.run_profile(profile, val_size=16, test_size=16, progress=True)
+    raw = bivariate_monotone_both.run_profile(profile, progress=True)
 
     assert sorted(constructed) == sorted([(2, 0), (2, 2)] * 2)
     assert set(raw["target_kind"]) == {"monotone-both"}
@@ -48,6 +48,8 @@ def _tiny_profile():
     return replace(
         bivariate_monotone_both.PROFILES["sanity"],
         complexities=(4,),
+        val_size=16,
+        test_size=16,
         target_seeds=range(1),
         init_seeds=range(1),
         dims=(3,),

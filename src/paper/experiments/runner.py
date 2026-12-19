@@ -1,6 +1,7 @@
 """Command-line options and parallel execution of independent experiment runs."""
 
 import argparse
+import sys
 from collections.abc import Callable, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager, nullcontext
@@ -9,7 +10,7 @@ from pathlib import Path
 import torch
 from tqdm import tqdm
 
-from .results import DEFAULT_RUNS_DIR
+from .results import DEFAULT_RUNS_DIR, WriteMode, result_path, write_results
 
 
 @contextmanager
@@ -51,6 +52,29 @@ def worker_pool(workers: int, *, progress: bool):
             return list(bar)
 
         yield run_many
+
+
+def run_cli(
+    name: str,
+    profiles,
+    run_profile: Callable,
+    args: argparse.Namespace,
+    *,
+    write_mode: WriteMode = "overwrite",
+    **inputs,
+) -> None:
+    """Run the selected profile with the study's inputs and write its measurements.
+
+    A scaling run restricted to a single classifier includes its variant
+    in the default filename so it can coexist with the full comparison.
+    """
+    out = args.out or result_path(name, args.profile, inputs.get("variant"), directory=args.out_dir)
+    if not args.quiet:
+        print(f"{name} → {out}", file=sys.stderr)
+    rows = run_profile(
+        profiles[args.profile], workers=args.workers, progress=not args.quiet, **inputs
+    )
+    write_results(rows, out, write_mode=write_mode)
 
 
 def experiment_parser(profiles) -> argparse.ArgumentParser:

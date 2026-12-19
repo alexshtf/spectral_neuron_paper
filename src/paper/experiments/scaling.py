@@ -34,9 +34,8 @@ from paper.experiments import (
     SeedGrid,
     TuningGrid,
     experiment_parser,
-    result_path,
+    runner,
     summarize_quantiles,
-    write_results,
 )
 from paper.experiments.results import WRITE_MODES
 from paper.experiments.tuning import CURVE_COLUMNS
@@ -250,25 +249,30 @@ def select_evaluations(
     )
 
 
-def run_cli(name, args, profiles, run_profile):
-    raw = run_profile(
-        profiles[args.profile],
+def run_cli(name, profiles, run_profile, args):
+    runner.run_cli(
+        name,
+        profiles,
+        run_profile,
+        args,
         raw_path=args.data,
         cache_dir=args.cache_dir or default_cache_dir(args.data),
         chunk_size=args.chunk_size,
-        workers=args.workers,
         variant=args.variant,
-        progress=not args.quiet,
+        write_mode=args.write_mode,
     )
-    out = args.out or result_path(name, args.profile, args.variant, directory=args.out_dir)
-    write_results(raw, out, write_mode=args.write_mode)
 
 
 def build_arg_parser(profiles, variants, chunk_size) -> argparse.ArgumentParser:
+    parser = corpus_parser(profiles, chunk_size)
+    parser.add_argument("--variant", choices=variants)
+    parser.add_argument("--write-mode", choices=WRITE_MODES, default="overwrite")
+    return parser
+
+
+def corpus_parser(profiles, chunk_size) -> argparse.ArgumentParser:
     parser = experiment_parser(profiles)
     parser.add_argument("--data", type=Path, required=True)
     parser.add_argument("--cache-dir", type=Path)
-    parser.add_argument("--variant", choices=variants)
     parser.add_argument("--chunk-size", type=int, default=chunk_size)
-    parser.add_argument("--write-mode", choices=WRITE_MODES, default="overwrite")
     return parser

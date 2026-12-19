@@ -12,7 +12,7 @@ Only the test errors at the selected checkpoints and rate contribute to
 the reported curve.
 """
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from functools import partial
 from itertools import chain, product
@@ -32,12 +32,9 @@ from paper.datasets.synthetic import (
     make_target,
 )
 from paper.experiments import (
-    experiment_parser,
-    result_path,
     select_learning_rates,
     summarize_quantiles,
     worker_pool,
-    write_results,
 )
 from paper.models import SpectralNeuron, make_seeded_model
 from paper.training import REGRESSION_OBJECTIVE, rmse, train_blocks, validate_checkpoints
@@ -99,6 +96,7 @@ _DEFAULT_BATCH_SIZE = 32
 class Profile:
     """The targets, model sizes, learning rates, seeds and checkpoints for a study."""
 
+    input_dim: int
     complexities: tuple[int, ...]
     target_seeds: range
     init_seeds: range
@@ -106,6 +104,8 @@ class Profile:
     lrs: tuple[float, ...]
     train_sizes: tuple[int, ...]
     batch_size: int = _DEFAULT_BATCH_SIZE
+    val_size: int = 4096
+    test_size: int = 4096
     noise_stds: tuple[float, ...] = (0.0,)
     fits: tuple[FitSpec, ...] = FITS
 
@@ -149,28 +149,17 @@ class Profile:
 def run_profile(
     profile: Profile,
     *,
-    input_dim: int,
-    val_size: int = 4096,
-    test_size: int = 4096,
     workers: int = 1,
     progress: bool = False,
 ) -> pd.DataFrame:
     """Run every fit in the profile and return one row per training checkpoint."""
-    run = partial(
-        run_one,
-        checkpoints=profile.train_sizes,
-        input_dim=input_dim,
-        val_size=val_size,
-        test_size=test_size,
-    )
+    run = partial(run_one, profile=profile)
     with worker_pool(workers, progress=progress) as run_many:
         histories = run_many(run, profile.runs())
     return pd.DataFrame.from_records(chain.from_iterable(histories), columns=RAW_COLUMNS)
 
 
-def run_one(
-    run: Run, *, checkpoints: Sequence[int], input_dim: int, val_size: int, test_size: int
-) -> list[dict]:
+def run_one(run: Run, *, profile: Profile) -> list[dict]:
     """Fit one model and return its error history.
 
     The experiment uses `target_seed` for both the target function and
@@ -179,26 +168,26 @@ def run_one(
     """
     spec = TargetSpec(run.target_kind, run.complexity, run.target_seed)
     task = make_synthetic_task(
-        make_target(spec, input_dim=input_dim),
-        input_dim=input_dim,
+        make_target(spec, input_dim=profile.input_dim),
+        input_dim=profile.input_dim,
         lower=spec.lower,
         upper=spec.upper,
         batch_size=run.batch_size,
-        val_size=val_size,
-        test_size=test_size,
+        val_size=profile.val_size,
+        test_size=profile.test_size,
         validation_seed=spec.seed,
         train_seed=run.init_seed,
         noise_std=run.noise_std,
     )
     model = make_seeded_model(
         SpectralNeuron,
-        input_dim,
+        profile.input_dim,
         run.dim,
         n_monotone=run.n_monotone,
         init_radius=max(abs(spec.lower), abs(spec.upper)),
         seed=run.init_seed,
     )
-    events = fit(task, model, lr=run.lr, checkpoints=checkpoints)
+    events = fit(task, model, lr=run.lr, checkpoints=profile.train_sizes)
     metadata = run._asdict()
     scores = fts.collect(events, include=["step", "train_size", *METRIC_COLUMNS])
     return [metadata | row for row in scores]
@@ -297,12 +286,12 @@ def select_evaluations(checkpoints: pd.DataFrame) -> pd.DataFrame:
 
 
 def standard_profiles(
-    complexities: tuple[int, ...], *, fits: tuple[FitSpec, ...] = FITS
+    *, input_dim: int, complexities: tuple[int, ...], fits: tuple[FitSpec, ...] = FITS
 ) -> dict[str, Profile]:
     """Return the `sanity`, `small` and `full` profiles for the specified targets."""
+    profile = partial(Profile, input_dim=input_dim, fits=fits)
     return {
-        "sanity": Profile(
-            fits=fits,
+        "sanity": profile(
             complexities=complexities[:1],
             target_seeds=range(2),
             init_seeds=range(1),
@@ -310,8 +299,7 @@ def standard_profiles(
             lrs=(1e-3, 1e-2),
             train_sizes=_train_sizes(1, 2, 5, 10, 30),
         ),
-        "small": Profile(
-            fits=fits,
+        "small": profile(
             complexities=complexities,
             target_seeds=range(8),
             init_seeds=range(2),
@@ -319,8 +307,7 @@ def standard_profiles(
             lrs=tuple(np.geomspace(1e-4, 1e-1, 4).tolist()),
             train_sizes=_train_sizes(1, 2, 5, 10, 20, 50, 100, 200),
         ),
-        "full": Profile(
-            fits=fits,
+        "full": profile(
             complexities=complexities,
             target_seeds=range(32),
             init_seeds=range(3),
@@ -334,22 +321,3 @@ def standard_profiles(
 
 def _train_sizes(*steps: int) -> tuple[int, ...]:
     return tuple(_DEFAULT_BATCH_SIZE * step for step in steps)
-
-
-def run_cli(
-    experiment_name: str,
-    profiles: Mapping[str, Profile],
-    run_profile: Callable[..., pd.DataFrame],
-    *,
-    argv: list[str] | None = None,
-) -> None:
-    args = experiment_parser(profiles).parse_args(argv)
-
-    profile = profiles[args.profile]
-    out = args.out or result_path(experiment_name, args.profile, directory=args.out_dir)
-    if not args.quiet:
-        print(f"{experiment_name} → {out}")
-        for fit in profile.fits:
-            print(f"  {fit.target_kind}, n_monotone={fit.n_monotone}: {fit.model}")
-    raw = run_profile(profile, workers=args.workers, progress=not args.quiet)
-    write_results(raw, out)

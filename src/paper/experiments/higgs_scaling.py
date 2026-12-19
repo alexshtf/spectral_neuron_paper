@@ -44,9 +44,12 @@ from paper.models import (
 _MLP_DEPTHS = {"mlp-1": 1, "mlp-2": 2, "mlp-3": 3}
 
 
+DEFAULT_CHUNK_SIZE = 250_000
+
+
 def main(argv: list[str] | None = None) -> None:
     args = build_arg_parser().parse_args(argv)
-    scaling.run_cli("higgs_scaling", args, PROFILES, run_profile)
+    scaling.run_cli("higgs_scaling", PROFILES, run_profile, args)
 
 
 def run_profile(
@@ -55,7 +58,7 @@ def run_profile(
     raw_path: Path,
     cache_dir: Path,
     layout: HiggsLayout = OFFICIAL_LAYOUT,
-    chunk_size: int = 250_000,
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
     workers: int = 1,
     variant: str | None = None,
     progress: bool = False,
@@ -169,7 +172,7 @@ PROFILES: dict[str, Profile] = {
 }
 
 VARIANTS = HiggsModelSpec.variants()
-build_arg_parser = partial(scaling.build_arg_parser, PROFILES, VARIANTS, 250_000)
+build_arg_parser = partial(scaling.build_arg_parser, PROFILES, VARIANTS, DEFAULT_CHUNK_SIZE)
 
 
 if __name__ == "__main__":

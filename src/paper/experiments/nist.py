@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 import pandas as pd
 
 from paper.datasets.nist import DEFAULT_DATA, FEATURES, prepare_split, prepare_task
-from paper.experiments import result_path, sample_efficiency, write_results
+from paper.experiments import run_cli, sample_efficiency
 from paper.experiments.sample_efficiency import Profile
 from paper.training import REGRESSION_OBJECTIVE
 
@@ -29,14 +29,7 @@ PROFILES = sample_efficiency.profiles(
 
 def main(argv: list[str] | None = None) -> None:
     args = sample_efficiency.cli_parser(PROFILES, DEFAULT_DATA).parse_args(argv)
-    results = run_profile(
-        PROFILES[args.profile],
-        data=args.data.expanduser(),
-        workers=args.workers,
-        progress=not args.quiet,
-    )
-    out = args.out or result_path("nist", args.profile, directory=args.out_dir)
-    write_results(results, out)
+    run_cli("nist", PROFILES, run_profile, args, data=args.data.expanduser())
 
 
 def run_profile(
