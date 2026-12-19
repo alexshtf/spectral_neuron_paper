@@ -5,6 +5,7 @@ For larger matrices we compare the recorded change with a direct model
 evaluation and check that every test event is counted.
 """
 
+from dataclasses import replace
 from itertools import product
 from math import sqrt
 from pathlib import Path
@@ -18,9 +19,8 @@ from paper.datasets.higgs import FEATURE_NAMES, NUM_FEATURES, HiggsLayout
 from paper.experiments import SeedGrid, write_results
 from paper.experiments.higgs_robustness import (
     DeviationHistogram,
+    Perturbations,
     build_arg_parser,
-    default_result_path,
-    deviation_histograms,
     run_profile,
     selected_runs,
     validate_results,
@@ -29,7 +29,7 @@ from paper.experiments.scaling import RAW_COLUMNS, Profile
 from paper.models import SpectralNeuron
 
 TINY_LAYOUT = HiggsLayout(rows=16, train_stop=8, val_stop=12)
-TINY_HISTOGRAM = dict(noise_level=0.5, magnitude_bins=4, ratio_bins=5)
+PERTURBATIONS = Perturbations(magnitude_bins=4, ratio_bins=5)
 
 
 # Reconstruct the coefficient used in the bound
@@ -67,13 +67,14 @@ def test_feature_matrices_promote_before_embedding():
 
 
 def test_joint_histogram_uses_disjoint_magnitude_bins_and_preserves_diagnostics():
-    actual = torch.tensor([0.0, 0.0, 0.5, 1.0, 2.0], dtype=torch.float64)
-    bound = torch.tensor([0.0, 1.0, 1.0, 1.0, 1.0], dtype=torch.float64)
+    # With a unit matrix norm the bound equals the magnitude of the perturbation.
+    actual = torch.tensor([0.0, 0.0, 0.25, 0.75, 2.0], dtype=torch.float64)
     magnitude = torch.tensor([0.0, 0.25, 0.5, 0.75, 1.0], dtype=torch.float64)
 
-    histogram = DeviationHistogram(1, magnitude_bins=4, ratio_bins=4, noise_level=1.0)
-    histogram.update(0, actual, bound, magnitude)
-    rows = histogram.to_frame(torch.ones(1))
+    settings = Perturbations(noise_level=1.0, magnitude_bins=4, ratio_bins=4)
+    histogram = DeviationHistogram(torch.ones(1, dtype=torch.float64), settings)
+    histogram.update(0, actual, magnitude)
+    rows = histogram.to_frame()
 
     assert rows.total_count.tolist() == [1, 1, 1, 2]
     assert np.argwhere(np.stack(rows.ratio_counts.to_numpy())).tolist() == [
@@ -96,13 +97,7 @@ def test_dim_one_reference_has_one_unit_ratio_per_row_and_restores_model():
     features = torch.zeros(3, NUM_FEATURES)
     labels = torch.zeros(3)
 
-    results = deviation_histograms(
-        model,
-        [(features, labels)],
-        noise_level=0.5,
-        magnitude_bins=4,
-        ratio_bins=100,
-    )
+    results = PERTURBATIONS.histograms(model, [(features, labels)])
 
     first = results.loc[results["feature_index"] == 0]
     assert np.stack(first.ratio_counts.to_numpy())[:, -1].sum() == 3
@@ -128,18 +123,10 @@ def test_uniform_perturbations_use_both_signs():
         model.base_tril.zero_()
     features = torch.zeros(12, NUM_FEATURES)
     labels = torch.zeros(12)
-    seed = 5
+    settings = Perturbations(noise_level=1.0, magnitude_bins=1, ratio_bins=2, seed=5)
+    results = settings.histograms(model, [(features, labels)])
 
-    results = deviation_histograms(
-        model,
-        [(features, labels)],
-        noise_level=1.0,
-        magnitude_bins=1,
-        ratio_bins=2,
-        perturbation_seed=seed,
-    )
-
-    perturbations = np.random.default_rng(seed).uniform(-1, 1, size=features.shape)[:, 0]
+    perturbations = np.random.default_rng(settings.seed).uniform(-1, 1, size=features.shape)[:, 0]
     feature = results.loc[results["feature_index"] == 0].iloc[0]
     assert feature.ratio_counts[0] == np.count_nonzero(perturbations < 0)
     assert feature.ratio_counts[1] == np.count_nonzero(perturbations > 0)
@@ -177,23 +164,9 @@ def test_histograms_do_not_depend_on_test_batch_partition():
         features = torch.randn(7, NUM_FEATURES)
     labels = torch.zeros(7)
 
-    whole = deviation_histograms(
-        model,
-        [(features, labels)],
-        noise_level=0.25,
-        magnitude_bins=4,
-        ratio_bins=20,
-    )
-    split = deviation_histograms(
-        model,
-        [
-            (features[:2], labels[:2]),
-            (features[2:], labels[2:]),
-        ],
-        noise_level=0.25,
-        magnitude_bins=4,
-        ratio_bins=20,
-    )
+    settings = Perturbations(noise_level=0.25, magnitude_bins=4, ratio_bins=20)
+    whole = settings.histograms(model, [(features, labels)])
+    split = settings.histograms(model, [(features[:2], labels[:2]), (features[2:], labels[2:])])
 
     pd.testing.assert_frame_equal(whole, split)
 
@@ -205,7 +178,10 @@ def test_cli_and_default_path_include_the_noise_level():
     args = build_arg_parser().parse_args(["--data", "HIGGS.csv", "--noise-level", "0.25"])
 
     assert args.noise_level == 0.25
-    assert default_result_path("full", 0.25).name == ("higgs_robustness_full_noise_0p25.parquet")
+    assert (
+        Perturbations(args.noise_level).result_path("full").name
+        == "higgs_robustness_full_noise_0p25.parquet"
+    )
 
 
 def test_selected_runs_use_final_validation_lrs_and_evaluation_seed_grid():
@@ -233,9 +209,9 @@ def test_selected_runs_reject_a_rate_inconsistent_with_tuning():
 def test_tiny_profile_runs_end_to_end_and_validates(tiny_run):
     profile, results = tiny_run
 
-    validate_results(results, profile, **TINY_HISTOGRAM)
+    validate_results(results, profile, PERTURBATIONS)
     models = len(profile.dims) * len(profile.evaluation_seeds)
-    assert len(results) == models * NUM_FEATURES * TINY_HISTOGRAM["magnitude_bins"]
+    assert len(results) == models * NUM_FEATURES * PERTURBATIONS.magnitude_bins
     totals = results.groupby(["dim", "data_seed", "init_seed", "feature_index"])[
         "total_count"
     ].sum()
@@ -247,23 +223,18 @@ def test_result_validation_accepts_the_requested_perturbation_seed(tiny_run):
     profile, results = tiny_run
     results = results.assign(perturbation_seed=17)
 
-    validate_results(
-        results,
-        profile,
-        **TINY_HISTOGRAM,
-        perturbation_seed=17,
-    )
+    validate_results(results, profile, replace(PERTURBATIONS, seed=17))
 
 
 def test_result_validation_rejects_missing_bins_and_bad_accounting(tiny_run):
     profile, results = tiny_run
     with pytest.raises(ValueError, match="histogram|bins"):
-        validate_results(results.iloc[1:], profile, **TINY_HISTOGRAM)
+        validate_results(results.iloc[1:], profile, PERTURBATIONS)
 
     invalid = results.copy()
     invalid.loc[0, "total_count"] += 1
     with pytest.raises(ValueError, match="accounting"):
-        validate_results(invalid, profile, **TINY_HISTOGRAM)
+        validate_results(invalid, profile, PERTURBATIONS)
 
 
 def test_result_validation_rejects_unequal_test_totals(tiny_run):
@@ -273,7 +244,7 @@ def test_result_validation_rejects_unequal_test_totals(tiny_run):
     for column in ("ratio_counts", "zero_bound_count", "above_bound_count", "total_count"):
         doubled.loc[run, column] *= 2
     with pytest.raises(ValueError, match="test-set counts"):
-        validate_results(doubled, profile, **TINY_HISTOGRAM)
+        validate_results(doubled, profile, PERTURBATIONS)
 
 
 def test_histograms_round_trip_through_parquet(tiny_run, tmp_path):
@@ -281,7 +252,7 @@ def test_histograms_round_trip_through_parquet(tiny_run, tmp_path):
     path = tmp_path / "histograms.parquet"
     write_results(results, path)
     restored = pd.read_parquet(path)
-    validate_results(restored, profile, **TINY_HISTOGRAM)
+    validate_results(restored, profile, PERTURBATIONS)
     pd.testing.assert_frame_equal(restored, results, check_exact=True)
 
 
@@ -302,7 +273,7 @@ def tiny_run(tmp_path_factory):
         cache_dir=directory / "cache",
         layout=TINY_LAYOUT,
         chunk_size=3,
-        **TINY_HISTOGRAM,
+        perturbations=PERTURBATIONS,
     )
     return profile, results
 
