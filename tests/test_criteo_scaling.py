@@ -16,13 +16,13 @@ from paper.experiments.criteo_scaling import (
 )
 from criteo_test_data import write_tiny_criteo
 from paper.criteo import NUM_FIELDS
-from paper.models import SPECTRAL_MODEL, SparseKthEigval
+from paper.models import SPECTRAL_MODEL, SparseSpectralNeuron
 
 
 @pytest.mark.parametrize("variant", ["spectral-bucketed", "spectral-continuous"])
 def test_spectral_variants_use_the_new_model_with_sparse_gradients(variant):
     model = make_model(CriteoModelSpec(variant, 3), num_features=80)
-    assert isinstance(model, SparseKthEigval)
+    assert isinstance(model, SparseSpectralNeuron)
     ids = torch.arange(NUM_FIELDS).expand(2, -1)
     values = torch.linspace(-1, 1, NUM_FIELDS).expand(2, -1)
     model(ids, values).sum().backward()

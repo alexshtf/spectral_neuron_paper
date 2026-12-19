@@ -1,13 +1,13 @@
 import pytest
 import torch
 
-from paper.models import KthEigvalMonotone, SparseKthEigval, make_seeded_model
+from paper.models import SparseSpectralNeuron, SpectralNeuron, make_seeded_model
 
 
 @pytest.mark.parametrize("eig_idx", [0, 1, 2])
 def test_sparse_inputs_match_dense_values_and_gradients(eig_idx):
-    dense = KthEigvalMonotone(5, 3, eig_idx, n_monotone=0).double()
-    sparse = SparseKthEigval(5, num_fields=3, dim=3, eig_idx=eig_idx).double()
+    dense = SpectralNeuron(5, 3, eig_idx, n_monotone=0).double()
+    sparse = SparseSpectralNeuron(5, num_fields=3, dim=3, eig_idx=eig_idx).double()
     with torch.no_grad():
         sparse.base_tril.copy_(dense.base_tril)
         sparse.feature_tril.weight.copy_(dense.feature_tril)
@@ -36,11 +36,15 @@ def test_sparse_inputs_match_dense_values_and_gradients(eig_idx):
 @torch.no_grad()
 def test_sparse_initialization_controls_any_active_sum(num_features):
     model = make_seeded_model(
-        lambda: SparseKthEigval(num_features, num_fields=2, dim=3, init_radius=5),
+        SparseSpectralNeuron,
+        num_features,
+        num_fields=2,
+        dim=3,
+        init_radius=5,
         seed=23,
     ).double()
-    base = model.tril_emb(model.base_tril)
-    features = model.tril_emb(model.feature_tril.weight)
+    base = model.embedding(model.base_tril)
+    features = model.embedding(model.feature_tril.weight)
     diagonals = features.diagonal(dim1=-2, dim2=-1)
     assert torch.equal(features, torch.diag_embed(diagonals))
     jitter = 1 / (20 * model.num_fields)

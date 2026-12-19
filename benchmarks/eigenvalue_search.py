@@ -7,20 +7,19 @@ torch.where for every data-dependent choice. No host reads occur in the solver.
 
 import argparse
 import csv
-from functools import partial
 import gc
 import hashlib
 import inspect
 import json
-from pathlib import Path
 import platform
 import statistics
 import time
+from functools import partial
+from pathlib import Path
 
 import torch
 
-from paper.models import KthEigvalMonotone
-
+from paper.models import SpectralNeuron, make_seeded_model
 
 DIMS = (5, 9, 15)
 BATCHES = (32, 256, 4096)
@@ -130,13 +129,11 @@ def matrix_cases(dim, count, seed):
     cases["scalar"] = offsets[:, None, None] * eye
     cases["scalar"][0] = 0
     for n_monotone in (0, 1, 2):
-        with torch.random.fork_rng():
-            torch.manual_seed(seed + n_monotone)
-            model = KthEigvalMonotone(2, dim, n_monotone=n_monotone).cuda()
+        model = make_seeded_model(
+            SpectralNeuron, 2, dim, n_monotone=n_monotone, seed=seed + n_monotone
+        ).cuda()
         x = 10 * torch.rand(count, 2, generator=generator, device="cuda") - 5
-        cases[f"initialized_{n_monotone}_monotone"] = model.tril_emb(
-            model.base_tril + x @ model._feature_coordinates()
-        )
+        cases[f"initialized_{n_monotone}_monotone"] = model.pencil(x)
     return cases
 
 
@@ -208,7 +205,10 @@ def benchmark_timings(output):
         for dim in DIMS:
             matrix = matrix_cases(dim, batch, seed=72 + dim)["general"]
             candidate = partial(golden_eigenvalue, matrix, dim // 2)
-            baseline = lambda: torch.linalg.eigvalsh(matrix)[..., dim // 2]
+
+            def baseline():
+                return torch.linalg.eigvalsh(matrix)[..., dim // 2]
+
             for method, function, repeats, trials in (
                 ("eigvalsh", baseline, 50, 7),
                 ("ns_mixed_eager", candidate, 1, 3),
@@ -245,15 +245,22 @@ def main():
     torch.set_num_threads(1)
     torch.backends.cuda.matmul.allow_tf32 = False
     metadata = dict(
-        torch_version=torch.__version__, cuda_version=torch.version.cuda,
-        gpu=torch.cuda.get_device_name(), python=platform.python_version(),
-        input_dtype="float32", dimensions=DIMS, batches=BATCHES,
-        outer_steps=OUTER_STEPS, inner_steps=INNER_STEPS,
-        float64_refinement_steps=2, tolerance=TOLERANCE, tf32=False,
+        torch_version=torch.__version__,
+        cuda_version=torch.version.cuda,
+        gpu=torch.cuda.get_device_name(),
+        python=platform.python_version(),
+        input_dtype="float32",
+        dimensions=DIMS,
+        batches=BATCHES,
+        outer_steps=OUTER_STEPS,
+        inner_steps=INNER_STEPS,
+        float64_refinement_steps=2,
+        tolerance=TOLERANCE,
+        tf32=False,
         reference="torch.linalg.eigvalsh on the same input promoted to float64",
         scope="Forward eigenvalue only; no gradients or training timings",
         script_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-        model_source_sha256=hashlib.sha256(inspect.getsource(KthEigvalMonotone).encode()).hexdigest(),
+        model_source_sha256=hashlib.sha256(inspect.getsource(SpectralNeuron).encode()).hexdigest(),
     )
     (args.out / "environment.json").write_text(json.dumps(metadata, indent=2) + "\n")
     print(json.dumps(metadata), flush=True)

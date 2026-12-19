@@ -30,7 +30,7 @@ from paper.higgs import (
     HiggsTask,
     prepare_corpus,
 )
-from paper.models import SPECTRAL_MODEL, KthEigvalMonotone, make_seeded_model
+from paper.models import SPECTRAL_MODEL, SpectralNeuron, make_seeded_model
 from paper.training import BINARY_OBJECTIVE, training_checkpoints
 
 
@@ -230,7 +230,7 @@ def make_model(spec: HiggsModelSpec, input_dim: int = NUM_FEATURES) -> nn.Module
         )
     if spec.variant == "spectral":
         assert spec.capacity_dim is not None
-        return KthEigvalMonotone(
+        return SpectralNeuron(
             input_dim,
             spec.capacity_dim,
             eig_idx=spec.capacity_dim // 2,

@@ -37,7 +37,7 @@ from paper.higgs import (
     HiggsLayout,
     prepare_corpus,
 )
-from paper.models import SPECTRAL_MODEL, KthEigvalMonotone
+from paper.models import SPECTRAL_MODEL, SpectralNeuron
 from paper.tasks import Batch
 from paper.training import (
     BINARY_OBJECTIVE,
@@ -141,7 +141,7 @@ def selected_runs(
 
 
 def feature_matrices(
-    model: KthEigvalMonotone,
+    model: SpectralNeuron,
     *,
     dtype: torch.dtype | None = None,
 ) -> torch.Tensor:
@@ -246,7 +246,7 @@ def _joint_histogram(
 
 
 def deviation_histograms(
-    model: KthEigvalMonotone,
+    model: SpectralNeuron,
     batches: Iterable[Batch],
     *,
     noise_level: float = NOISE_LEVEL,
@@ -376,7 +376,7 @@ def run_selected(
 ) -> pd.DataFrame:
     config = selected.config
     task, model = make_task_model(config, settings)
-    if not isinstance(model, KthEigvalMonotone):
+    if not isinstance(model, SpectralNeuron):
         raise TypeError("HIGGS robustness requires a spectral model")
     (train_size,) = selected.test_checkpoints
     fts.collect(

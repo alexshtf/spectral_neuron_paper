@@ -10,17 +10,24 @@ type ModelKind = Literal["unconstrained", "monotone"]
 SPECTRAL_MODEL = "symmetric"
 
 
-def make_seeded_model(factory: Callable[[], nn.Module], *, seed: int) -> nn.Module:
+def make_seeded_model[T: nn.Module](factory: Callable[..., T], *args, seed: int, **kwargs) -> T:
     """Construct a model deterministically without changing the ambient RNG."""
     with torch.random.fork_rng():
         torch.manual_seed(seed)
-        return factory()
+        return factory(*args, **kwargs)
 
 
-def _scale_tril_off_diagonal(
-    x: torch.Tensor, diagonal: torch.Tensor, factor: float
-) -> torch.Tensor:
-    return torch.where(diagonal, x, x * factor)
+def count_parameters(model: nn.Module) -> int:
+    return sum(p.numel() for p in model.parameters() if p.requires_grad)
+
+
+def symmetric_size(dim: int) -> int:
+    """Number of independent entries in a symmetric matrix."""
+    return dim * (dim + 1) // 2
+
+
+def spectral_parameter_count(input_dim: int, dim: int) -> int:
+    return (input_dim + 1) * symmetric_size(dim)
 
 
 def _resolve_eig_idx(dim: int, eig_idx: int | None) -> int:
@@ -30,16 +37,12 @@ def _resolve_eig_idx(dim: int, eig_idx: int | None) -> int:
     return eig_idx
 
 
-def _identity_bound(fan_in: int) -> float:
-    return fan_in**-0.5
-
-
 @torch.no_grad()
 def _reset_spectral_pencil_(
     base_tril: torch.Tensor,
     feature_tril: torch.Tensor,
     *,
-    dim: int,
+    embedding: SymmetricEmbedding,
     eig_idx: int,
     fan_in: int,
     init_radius: float,
@@ -53,9 +56,8 @@ def _reset_spectral_pencil_(
     """
     if not isfinite(init_radius) or init_radius <= 0:
         raise ValueError("init_radius must be finite and positive")
-    i, j = torch.tril_indices(dim, dim, device=base_tril.device)
-    diagonal = i == j
-    bound = _identity_bound(fan_in)
+    dim = embedding.dim
+    bound = fan_in**-0.5
     centers = feature_tril.new_empty(len(feature_tril)).uniform_(-bound, bound)
     split = len(centers) - n_monotone
     # Map [-bound, bound] to [bound/2, bound] using the same seeded draws.
@@ -65,21 +67,21 @@ def _reset_spectral_pencil_(
     entries.add_(centers[:, None])
     entries[split:].sqrt_()
     feature_tril.zero_()
-    feature_tril[:, diagonal] = entries
+    feature_tril[:, embedding.diagonal] = entries
 
     q, r = torch.linalg.qr(base_tril.new_empty((dim, dim)).normal_())
     q = q * torch.where(r.diagonal() < 0, -1, 1)
     spectrum = (torch.arange(dim, device=q.device) - eig_idx).sign().to(q)
     base = (q * spectrum) @ q.mT
-    base_tril.copy_(_scale_tril_off_diagonal(base[i, j], diagonal, sqrt(2)))
+    base_tril.copy_(embedding.pack(base))
 
 
-class TrilEmbed(nn.Module):
+class SymmetricEmbedding(nn.Module):
     def __init__(self, dim: int):
         super().__init__()
         self.dim = dim
 
-        self.register_buffer("indices", torch.tril_indices(dim, dim), persistent=False)
+        self.indices = nn.Buffer(torch.tril_indices(dim, dim), persistent=False)
         i, j = self.indices
 
         symmetric_indices = torch.empty(dim, dim, dtype=torch.long)
@@ -87,17 +89,13 @@ class TrilEmbed(nn.Module):
         symmetric_indices[i, j] = coordinates
         symmetric_indices[j, i] = coordinates
 
-        self.register_buffer(
-            "symmetric_indices", symmetric_indices.flatten(), persistent=False
-        )
-        self.register_buffer("diagonal", i == j, persistent=False)
+        self.symmetric_indices = nn.Buffer(symmetric_indices.flatten(), persistent=False)
+        self.diagonal = nn.Buffer(i == j, persistent=False)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Isometrically embed lower-triangular coordinates as symmetric matrices."""
-        x = _scale_tril_off_diagonal(x, self.diagonal, 1 / sqrt(2))
-        return x[..., self.symmetric_indices].view(
-            *x.shape[:-1], self.dim, self.dim
-        )
+        x = torch.where(self.diagonal, x, x * (1 / sqrt(2)))
+        return x[..., self.symmetric_indices].view(*x.shape[:-1], self.dim, self.dim)
 
     def lower(self, x: torch.Tensor) -> torch.Tensor:
         """Embed raw lower-triangular entries, without symmetric scaling."""
@@ -109,7 +107,8 @@ class TrilEmbed(nn.Module):
     def pack(self, matrix: torch.Tensor) -> torch.Tensor:
         """Return isometric coordinates of a symmetric matrix."""
         i, j = self.indices
-        return _scale_tril_off_diagonal(matrix[..., i, j], self.diagonal, sqrt(2))
+        x = matrix[..., i, j]
+        return torch.where(self.diagonal, x, x * sqrt(2))
 
 
 def _check_sparse_input(
@@ -134,11 +133,7 @@ def _weighted_lookup(
     feature_values: torch.Tensor | None,
 ) -> torch.Tensor:
     lookup = table(feature_ids)
-    return (
-        lookup
-        if feature_values is None
-        else lookup * feature_values.unsqueeze(-1)
-    )
+    return lookup if feature_values is None else lookup * feature_values.unsqueeze(-1)
 
 
 class SparseLinear(nn.Module):
@@ -157,9 +152,7 @@ class SparseLinear(nn.Module):
         feature_values: torch.Tensor | None = None,
     ) -> torch.Tensor:
         _check_sparse_input(feature_ids, feature_values, self.num_fields)
-        weighted = _weighted_lookup(
-            self.weight, feature_ids, feature_values
-        ).squeeze(-1)
+        weighted = _weighted_lookup(self.weight, feature_ids, feature_values).squeeze(-1)
         return weighted.sum(dim=-1) + self.bias
 
 
@@ -182,18 +175,17 @@ class FactorizationMachine(SparseLinear):
         linear = super().forward(feature_ids, feature_values)
         vectors = _weighted_lookup(self.embedding, feature_ids, feature_values)
         interaction = 0.5 * (
-            vectors.sum(dim=-2).square().sum(dim=-1)
-            - vectors.square().sum(dim=(-2, -1))
+            vectors.sum(dim=-2).square().sum(dim=-1) - vectors.square().sum(dim=(-2, -1))
         )
         return linear + interaction
 
 
 def matched_fm_rank(spectral_dim: int) -> int:
     """Match FM and spectral models by per-feature parameter width."""
-    return spectral_dim * (spectral_dim + 1) // 2 - 1
+    return symmetric_size(spectral_dim) - 1
 
 
-class KthEigvalMonotone(nn.Module):
+class SpectralNeuron(nn.Module):
     """A dense spectral neuron with PSD coefficients on trailing features.
 
     The last ``n_monotone`` coefficients are A = L L^T, where the learned
@@ -216,33 +208,30 @@ class KthEigvalMonotone(nn.Module):
         dim: int,
         eig_idx: int | None = None,
         *,
-        n_monotone: int,
+        n_monotone: int = 0,
         init_radius: float = 5.0,
     ) -> None:
         super().__init__()
         if num_features < 1:
             raise ValueError(f"num_features must be positive; got {num_features}")
         if not isinstance(n_monotone, int) or not 0 <= n_monotone <= num_features:
-            raise ValueError(
-                f"n_monotone must be an integer in [0, {num_features}]"
-            )
+            raise ValueError(f"n_monotone must be an integer in [0, {num_features}]")
         self.num_features = num_features
         self.n_monotone = n_monotone
         self.dim = dim
         self.eig_idx = _resolve_eig_idx(dim, eig_idx)
         self.init_radius = init_radius
-        num_tril = dim * (dim + 1) // 2
+        num_tril = symmetric_size(dim)
         self.base_tril = nn.Parameter(torch.empty(num_tril))
         self.feature_tril = nn.Parameter(torch.empty(num_features, num_tril))
-        self.tril_emb = TrilEmbed(dim)
+        self.embedding = SymmetricEmbedding(dim)
         self.reset_parameters()
 
-    @torch.no_grad()
     def reset_parameters(self) -> None:
         _reset_spectral_pencil_(
             self.base_tril,
             self.feature_tril,
-            dim=self.dim,
+            embedding=self.embedding,
             eig_idx=self.eig_idx,
             fan_in=self.num_features,
             init_radius=self.init_radius,
@@ -252,9 +241,10 @@ class KthEigvalMonotone(nn.Module):
     def _feature_coordinates(self, dtype: torch.dtype | None = None) -> torch.Tensor:
         coordinates = self.feature_tril.to(dtype=dtype)
         if self.n_monotone:
-            factor = self.tril_emb.lower(coordinates[-self.n_monotone :])
-            positive = self.tril_emb.pack(factor @ factor.mT)
-            coordinates = torch.cat((coordinates[: -self.n_monotone], positive))
+            split = self.num_features - self.n_monotone
+            factor = self.embedding.lower(coordinates[split:])
+            gram = self.embedding.pack(factor @ factor.mT)
+            coordinates = torch.cat((coordinates[:split], gram))
         return coordinates
 
     def coefficient_matrices(
@@ -262,17 +252,20 @@ class KthEigvalMonotone(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Return A0 (d, d) and all Ai (n, d, d), promoting before embedding."""
         return (
-            self.tril_emb(self.base_tril.to(dtype=dtype)),
-            self.tril_emb(self._feature_coordinates(dtype)),
+            self.embedding(self.base_tril.to(dtype=dtype)),
+            self.embedding(self._feature_coordinates(dtype)),
         )
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def pencil(self, x: torch.Tensor) -> torch.Tensor:
+        """Evaluate the affine symmetric matrix before selecting an eigenvalue."""
         if x.shape[-1:] != (self.num_features,):
             raise ValueError(
                 f"expected input shape (..., {self.num_features}); got {tuple(x.shape)}"
             )
-        pencil = self.tril_emb(self.base_tril + x @ self._feature_coordinates())
-        return torch.linalg.eigvalsh(pencil)[..., self.eig_idx]
+        return self.embedding(self.base_tril + x @ self._feature_coordinates())
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return torch.linalg.eigvalsh(self.pencil(x))[..., self.eig_idx]
 
 
 class SmoothMinMax(nn.Module):
@@ -283,9 +276,7 @@ class SmoothMinMax(nn.Module):
     share a learned positive inverse temperature.
     """
 
-    def __init__(
-        self, num_features: int, groups: int, width: int, *, n_monotone: int
-    ) -> None:
+    def __init__(self, num_features: int, groups: int, width: int, *, n_monotone: int) -> None:
         super().__init__()
         if min(num_features, groups, width) < 1 or not 0 <= n_monotone <= num_features:
             raise ValueError("Invalid SMM dimensions or number of monotone features")
@@ -311,7 +302,7 @@ class SmoothMinMax(nn.Module):
         return -torch.logsumexp(-maxima, dim=-1) / beta
 
 
-class SparseKthEigval(nn.Module):
+class SparseSpectralNeuron(nn.Module):
     """An unconstrained spectral neuron over weighted sparse feature IDs.
 
     Each input contains ``num_fields`` IDs and optional weights. Coefficients
@@ -336,7 +327,7 @@ class SparseKthEigval(nn.Module):
         self.dim = dim
         self.eig_idx = _resolve_eig_idx(dim, eig_idx)
         self.init_radius = init_radius
-        num_tril = dim * (dim + 1) // 2
+        num_tril = symmetric_size(dim)
         self.base_tril = nn.Parameter(torch.empty(num_tril))
         self.feature_tril = nn.Embedding(
             num_features,
@@ -344,14 +335,14 @@ class SparseKthEigval(nn.Module):
             sparse=True,
             _weight=torch.empty(num_features, num_tril),
         )
-        self.tril_emb = TrilEmbed(dim)
+        self.embedding = SymmetricEmbedding(dim)
         self.reset_parameters()
 
     def reset_parameters(self) -> None:
         _reset_spectral_pencil_(
             self.base_tril,
             self.feature_tril.weight,
-            dim=self.dim,
+            embedding=self.embedding,
             eig_idx=self.eig_idx,
             fan_in=self.num_fields,
             init_radius=self.init_radius,
@@ -362,7 +353,7 @@ class SparseKthEigval(nn.Module):
     ) -> torch.Tensor:
         _check_sparse_input(feature_ids, feature_values, self.num_fields)
         weighted = _weighted_lookup(self.feature_tril, feature_ids, feature_values)
-        pencil = self.tril_emb(self.base_tril + weighted.sum(dim=-2))
+        pencil = self.embedding(self.base_tril + weighted.sum(dim=-2))
         return torch.linalg.eigvalsh(pencil)[..., self.eig_idx]
 
 
@@ -383,8 +374,8 @@ class ModelSpec:
 
 def make_model(
     spec: ModelSpec, input_dim: int, *, init_radius: float = 5.0
-) -> KthEigvalMonotone:
-    return KthEigvalMonotone(
+) -> SpectralNeuron:
+    return SpectralNeuron(
         input_dim,
         spec.dim,
         spec.eig_idx,

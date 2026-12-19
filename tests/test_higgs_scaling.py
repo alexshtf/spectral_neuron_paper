@@ -21,7 +21,7 @@ from paper.experiments.higgs_scaling import (
     validate_raw,
 )
 from paper.higgs import NUM_FEATURES, HiggsLayout
-from paper.models import SPECTRAL_MODEL, KthEigvalMonotone
+from paper.models import SPECTRAL_MODEL, SpectralNeuron
 
 
 def _write_tiny_higgs(path: Path, rows: int) -> None:
@@ -123,7 +123,7 @@ def test_parameter_formulas_match_constructed_models():
     for input_dim in (1, 7, NUM_FEATURES):
         for dim in (2, 3, 5):
             spectral = make_model(HiggsModelSpec("spectral", dim), input_dim)
-            assert isinstance(spectral, KthEigvalMonotone)
+            assert isinstance(spectral, SpectralNeuron)
             assert spectral.n_monotone == 0
             assert trainable_parameter_count(
                 spectral
@@ -131,7 +131,7 @@ def test_parameter_formulas_match_constructed_models():
         for depth in (1, 2, 3):
             for width in (1, 4, 11):
                 mlp = _make_mlp(input_dim, width, depth)
-                assert isinstance(spectral, KthEigvalMonotone)
+                assert isinstance(spectral, SpectralNeuron)
             assert spectral.n_monotone == 0
             assert trainable_parameter_count(mlp) == mlp_parameter_count(
                     input_dim, width, depth

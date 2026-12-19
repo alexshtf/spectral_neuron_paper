@@ -19,7 +19,7 @@ from torch import nn
 from paper.experiments.results import DEFAULT_RUNS_DIR
 from paper.experiments.runner import run_many
 from paper.experiments.scaling import SeedGrid
-from paper.models import KthEigvalMonotone, SmoothMinMax, make_seeded_model
+from paper.models import SpectralNeuron, SmoothMinMax, make_seeded_model
 from paper.tasks import TrainTask
 from paper.training import BatchFactory, Objective, evaluate_on, train_events
 from paper.tuning import select_learning_rates
@@ -41,7 +41,7 @@ class Arm(StrEnum):
             return SmoothMinMax(
                 num_features, groups=dim, width=(dim + 1) // 2, n_monotone=2
             )
-        return KthEigvalMonotone(num_features, dim, n_monotone=self.n_monotone)
+        return SpectralNeuron(num_features, dim, n_monotone=self.n_monotone)
 
 
 @dataclass(frozen=True)

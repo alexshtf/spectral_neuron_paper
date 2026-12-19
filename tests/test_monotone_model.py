@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import torch
 
-from paper.models import KthEigvalMonotone, make_seeded_model
+from paper.models import SpectralNeuron, make_seeded_model
 from paper.tasks import make_bivariate_task
 from paper.training import REGRESSION_OBJECTIVE, fit_and_evaluate
 
@@ -27,7 +27,7 @@ def _set_matrices(model, base, features):
 
 @pytest.mark.parametrize("eig_idx", [0, 1, 2])
 def test_monotone_model_matches_dense_affine_path_and_shapes(eig_idx):
-    model = KthEigvalMonotone(3, 3, eig_idx, n_monotone=2).double()
+    model = SpectralNeuron(3, 3, eig_idx, n_monotone=2).double()
     base = torch.tensor(
         [[1.0, 0.2, -0.3], [0.2, -0.5, 0.1], [-0.3, 0.1, 2.0]],
         dtype=torch.float64,
@@ -60,7 +60,7 @@ def test_monotone_model_matches_dense_affine_path_and_shapes(eig_idx):
 def test_trailing_features_are_monotone_and_preceding_features_have_free_sign(
     eig_idx, slope
 ):
-    model = KthEigvalMonotone(3, 5, eig_idx, n_monotone=2).double()
+    model = SpectralNeuron(3, 5, eig_idx, n_monotone=2).double()
     generator = torch.Generator().manual_seed(12)
     with torch.no_grad():
         model.base_tril.normal_(generator=generator)
@@ -85,9 +85,12 @@ def test_trailing_features_are_monotone_and_preceding_features_have_free_sign(
 @torch.no_grad()
 def test_joint_initialization_preserves_gap_and_breaks_commutation(eig_idx, radius):
     model = make_seeded_model(
-        lambda: KthEigvalMonotone(
-            3, 5, eig_idx, n_monotone=2, init_radius=radius
-        ),
+        SpectralNeuron,
+        3,
+        5,
+        eig_idx,
+        n_monotone=2,
+        init_radius=radius,
         seed=12,
     ).double()
     base, features = model.coefficient_matrices()
@@ -104,7 +107,12 @@ def test_joint_initialization_preserves_gap_and_breaks_commutation(eig_idx, radi
 
     # Only scalar centers change when the same seeded pencil has a monotone tail.
     free = make_seeded_model(
-        lambda: KthEigvalMonotone(3, 5, eig_idx, n_monotone=0, init_radius=radius),
+        SpectralNeuron,
+        3,
+        5,
+        eig_idx,
+        n_monotone=0,
+        init_radius=radius,
         seed=12,
     ).double()
     free_base, free_features = free.coefficient_matrices()
@@ -115,7 +123,7 @@ def test_joint_initialization_preserves_gap_and_breaks_commutation(eig_idx, radi
     positive = diagonals[-model.n_monotone :]
     bound = model.num_features**-0.5
     assert torch.all((positive >= bound / 2 - jitter) & (positive <= bound + jitter))
-    factors = model.tril_emb.lower(model.feature_tril[-model.n_monotone :])
+    factors = model.embedding.lower(model.feature_tril[-model.n_monotone :])
     torch.testing.assert_close(factors, torch.diag_embed(positive.sqrt()))
     assert torch.all(torch.linalg.matrix_norm(base @ features - features @ base) > 1e-6)
 
@@ -134,16 +142,10 @@ def test_joint_initialization_preserves_gap_and_breaks_commutation(eig_idx, radi
 
 def test_monotone_initialization_is_seeded_without_ambient_rng_changes():
     state = torch.random.get_rng_state().clone()
-    first = make_seeded_model(
-        lambda: KthEigvalMonotone(3, 5, n_monotone=2), seed=19
-    )
-    second = make_seeded_model(
-        lambda: KthEigvalMonotone(3, 5, n_monotone=2), seed=19
-    )
+    first = make_seeded_model(SpectralNeuron, 3, 5, n_monotone=2, seed=19)
+    second = make_seeded_model(SpectralNeuron, 3, 5, n_monotone=2, seed=19)
 
-    another = make_seeded_model(
-        lambda: KthEigvalMonotone(3, 5, n_monotone=2), seed=20
-    )
+    another = make_seeded_model(SpectralNeuron, 3, 5, n_monotone=2, seed=20)
     assert not torch.allclose(first.base_tril, another.base_tril)
     assert torch.equal(torch.random.get_rng_state(), state)
     for name, value in first.state_dict().items():
@@ -158,14 +160,15 @@ def test_zero_partial_and_full_monotone_counts_support_forward_and_backward(
     num_features, dim, n_monotone
 ):
     model = make_seeded_model(
-        lambda: KthEigvalMonotone(num_features, dim, n_monotone=n_monotone),
+        SpectralNeuron,
+        num_features,
+        dim,
+        n_monotone=n_monotone,
         seed=3,
     )
     _, features = model.coefficient_matrices()
     split = num_features - n_monotone
-    torch.testing.assert_close(
-        features[:split], model.tril_emb(model.feature_tril[:split])
-    )
+    torch.testing.assert_close(features[:split], model.embedding(model.feature_tril[:split]))
     if n_monotone:
         assert torch.all(torch.linalg.eigvalsh(features[split:]) > 0)
     x = torch.linspace(-1, 1, 4 * num_features).reshape(4, num_features)
@@ -190,9 +193,7 @@ def test_monotone_model_trains_with_finite_gradients_and_metrics():
         validation_seed=2,
         train_seed=3,
     )
-    model = make_seeded_model(
-        lambda: KthEigvalMonotone(2, 3, n_monotone=1), seed=1
-    )
+    model = make_seeded_model(SpectralNeuron, 2, 3, n_monotone=1, seed=1)
     initial = model.feature_tril.detach().clone()
     metrics = fit_and_evaluate(
         task,
@@ -204,7 +205,7 @@ def test_monotone_model_trains_with_finite_gradients_and_metrics():
 
     assert metrics["train_size"].tolist() == [8, 16, 32]
     assert np.isfinite(metrics[["val_rmse", "test_rmse", "train_seconds"]]).all().all()
-    off_diagonal = ~model.tril_emb.diagonal
+    off_diagonal = ~model.embedding.diagonal
     assert initial[-1, off_diagonal].count_nonzero() == 0
     assert torch.all(model.feature_tril[-1, off_diagonal] != 0)
     assert all(
@@ -216,17 +217,17 @@ def test_monotone_model_trains_with_finite_gradients_and_metrics():
 @pytest.mark.parametrize("n_monotone", [-1, 4, 0.5])
 def test_monotone_model_rejects_invalid_monotone_counts(n_monotone):
     with pytest.raises(ValueError, match="n_monotone must be an integer"):
-        KthEigvalMonotone(3, 5, n_monotone=n_monotone)
+        SpectralNeuron(3, 5, n_monotone=n_monotone)
 
 
 def test_monotone_model_rejects_wrong_input_shape():
-    model = KthEigvalMonotone(3, 5, n_monotone=2)
+    model = SpectralNeuron(3, 5, n_monotone=2)
     with pytest.raises(ValueError, match=r"expected input shape \(\.\.\., 3\)"):
         model(torch.zeros(7, 2))
 
 
 def test_gram_uses_raw_triangular_entries_and_supports_singular_coefficients():
-    model = KthEigvalMonotone(2, 3, n_monotone=2).double()
+    model = SpectralNeuron(2, 3, n_monotone=2).double()
     entries = torch.tensor([
         [-1., 2., 0., 3., -4., 0.],
         [0., 0., 0., 0., 0., 0.],
@@ -246,7 +247,7 @@ def test_gram_uses_raw_triangular_entries_and_supports_singular_coefficients():
 
 
 def test_gram_backward_matches_finite_differences_without_factorizations(monkeypatch):
-    model = KthEigvalMonotone(2, 3, n_monotone=1).double()
+    model = SpectralNeuron(2, 3, n_monotone=1).double()
     x = torch.tensor([[.2, -.3], [-.5, .4]], dtype=torch.float64)
 
     def forbidden(*args, **kwargs):

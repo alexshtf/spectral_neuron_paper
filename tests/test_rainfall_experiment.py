@@ -165,7 +165,7 @@ def test_rainfall_reuse_trains_only_smm(measurements, tmp_path, monkeypatch):
     def unexpected_spectral_fit(*args, **kwargs):
         pytest.fail("The previous run already contains both spectral models")
 
-    monkeypatch.setattr(sample_efficiency, "KthEigvalMonotone", unexpected_spectral_fit)
+    monkeypatch.setattr(sample_efficiency, "SpectralNeuron", unexpected_spectral_fit)
     combined = rainfall.run_profile(profile, data=path, reuse_spectral=source)
     keys = ["phase", "model", "train_stations"]
     pd.testing.assert_frame_equal(

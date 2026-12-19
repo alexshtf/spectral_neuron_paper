@@ -15,7 +15,7 @@ from paper.experiments.synthetic import (
     validate_raw,
 )
 from paper.experiments.univariate import run_profile as run_univariate
-from paper.models import KthEigvalMonotone
+from paper.models import SpectralNeuron
 
 
 _EXPECTED_FIT_PAIRS = {
@@ -92,7 +92,7 @@ def test_cli_profiles_construct_expected_models_and_produce_valid_logs(experimen
 
     def record(*args, **kwargs):
         model = make_model(*args, **kwargs)
-        assert isinstance(model, KthEigvalMonotone)
+        assert isinstance(model, SpectralNeuron)
         constructed.append(model.n_monotone)
         return model
 

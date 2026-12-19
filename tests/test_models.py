@@ -4,20 +4,19 @@ import torch
 from paper.models import (
     FactorizationMachine,
     SmoothMinMax,
-    SparseKthEigval,
     SparseLinear,
-    TrilEmbed,
+    SparseSpectralNeuron,
+    SymmetricEmbedding,
     make_seeded_model,
     matched_fm_rank,
 )
 
 
 def test_make_seeded_model_is_reproducible_without_changing_the_ambient_rng():
-    torch.manual_seed(17)
     state = torch.random.get_rng_state().clone()
 
-    first = make_seeded_model(lambda: torch.nn.Linear(3, 2), seed=3)
-    second = make_seeded_model(lambda: torch.nn.Linear(3, 2), seed=3)
+    first = make_seeded_model(torch.nn.Linear, 3, 2, seed=3)
+    second = make_seeded_model(torch.nn.Linear, 3, 2, seed=3)
 
     assert torch.equal(torch.random.get_rng_state(), state)
     for first_parameter, second_parameter in zip(
@@ -27,9 +26,7 @@ def test_make_seeded_model_is_reproducible_without_changing_the_ambient_rng():
 
 
 def test_smm_smooth_minimum_of_group_maxima_and_partial_monotonicity():
-    model = make_seeded_model(
-        lambda: SmoothMinMax(3, groups=3, width=2, n_monotone=2), seed=7
-    ).double()
+    model = make_seeded_model(SmoothMinMax, 3, groups=3, width=2, n_monotone=2, seed=7).double()
     with torch.no_grad():
         model.raw_weight[:, 0].fill_(-0.5)
         model.log_beta.fill_(0.4)
@@ -53,8 +50,8 @@ def test_smm_smooth_minimum_of_group_maxima_and_partial_monotonicity():
     assert torch.isfinite(model(1e4 * x)).all()
 
 
-def test_tril_embed_is_isometric():
-    embed = TrilEmbed(4)
+def test_symmetric_embedding_is_isometric():
+    embed = SymmetricEmbedding(4)
     x = torch.randn(3, 4 * 5 // 2)
 
     mat = embed(x)
@@ -76,7 +73,7 @@ def test_sparse_models_preserve_leading_shape():
         FactorizationMachine(5, 2, rank=3)(feature_ids, feature_values).shape
         == (2, 2)
     )
-    spectral = SparseKthEigval(5, num_fields=2, dim=3)
+    spectral = SparseSpectralNeuron(5, num_fields=2, dim=3)
     assert spectral(feature_ids, feature_values).shape == (2, 2)
 
 
@@ -87,7 +84,7 @@ def test_sparse_models_treat_implicit_values_as_unit_weights():
     for model in (
         SparseLinear(3, 3),
         FactorizationMachine(3, 3, rank=2),
-        SparseKthEigval(3, num_fields=3, dim=3),
+        SparseSpectralNeuron(3, num_fields=3, dim=3),
     ):
         assert torch.allclose(
             model(feature_ids), model(feature_ids, unit_weights)
@@ -103,7 +100,7 @@ def test_fm_and_spectral_match_parameters_per_feature(dim):
         num_fields=3,
         rank=matched_fm_rank(dim),
     )
-    spectral = SparseKthEigval(num_features, num_fields=3, dim=dim)
+    spectral = SparseSpectralNeuron(num_features, num_fields=3, dim=dim)
 
     fm_lookup_parameters = fm.weight.weight.numel() + fm.embedding.weight.numel()
     spectral_lookup_parameters = spectral.feature_tril.weight.numel()
@@ -135,7 +132,7 @@ def test_factorization_machine_matches_pairwise_definition():
 
 
 def test_sparse_spectral_model_sums_feature_matrices():
-    model = SparseKthEigval(num_features=3, num_fields=2, dim=2)
+    model = SparseSpectralNeuron(num_features=3, num_fields=2, dim=2)
     sqrt_2 = 2**0.5
     with torch.no_grad():
         model.base_tril.copy_(torch.tensor([1.0, 0.0, 2.0]))

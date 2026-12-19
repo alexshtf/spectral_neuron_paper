@@ -33,7 +33,7 @@ from paper.experiments.scaling import (
 from paper.models import (
     SPECTRAL_MODEL,
     FactorizationMachine,
-    SparseKthEigval,
+    SparseSpectralNeuron,
     SparseLinear,
     make_seeded_model,
     matched_fm_rank,
@@ -185,7 +185,7 @@ def make_model(spec: CriteoModelSpec, num_features: int) -> nn.Module:
             )
         case "spectral-bucketed" | "spectral-continuous":
             assert spec.capacity_dim is not None
-            return SparseKthEigval(
+            return SparseSpectralNeuron(
                 num_features,
                 num_fields=NUM_FIELDS,
                 dim=spec.capacity_dim,
